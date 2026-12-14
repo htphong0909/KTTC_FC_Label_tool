@@ -99,6 +99,42 @@
          ------------------------------------------------------------------ -->
     <aside id="leftSidebar" class="w-72 lg:w-80 border-r border-slate-800 bg-slate-900/70 flex flex-col shrink-0 min-h-0 z-20 transition-all duration-200">
       
+      <!-- Remote Web Sync Panel -->
+      <div class="p-3 border-b border-slate-800/80 bg-slate-900/95 space-y-2">
+        <div class="flex items-center justify-between text-xs font-bold text-sky-300">
+          <span class="flex items-center gap-1.5"><span>☁️</span> <span>Đồng bộ Web KTTC_FC</span></span>
+          <div class="flex items-center gap-1">
+            <span id="remoteQuotaBadge" class="text-[10px] font-mono bg-slate-800 border border-slate-700 px-1.5 py-0.5 rounded text-slate-300">--</span>
+            <button id="btnRemoteRefresh" type="button" title="Làm mới danh sách người gán" class="p-1 text-slate-400 hover:text-sky-300 rounded hover:bg-slate-800">🔄</button>
+            <button id="btnRemoteSettings" type="button" title="Cấu hình Server & API Key" class="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800">⚙️</button>
+          </div>
+        </div>
+        <select id="remoteAnnotatorSelect" class="w-full px-2.5 py-1.5 text-xs bg-slate-950 border border-slate-700 rounded text-slate-200 focus:outline-none focus:border-sky-500">
+          <option value="">-- Chọn người gán nhãn --</option>
+        </select>
+        <div class="grid grid-cols-2 gap-1.5">
+          <button id="btnRemotePull" type="button" class="px-2 py-1.5 text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white rounded transition-colors">
+            ⬇️ Pull 5 Video
+          </button>
+          <button id="btnRemoteUploadAll" type="button" class="px-2 py-1.5 text-xs font-bold bg-emerald-700 hover:bg-emerald-600 text-white rounded transition-colors">
+            ⬆️ Upload Batch
+          </button>
+        </div>
+        <label class="flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer">
+          <input type="checkbox" id="chkCleanupAfterUpload" class="rounded border-slate-600 bg-slate-950">
+          <span>Dọn video local sau khi upload</span>
+        </label>
+        <div id="remotePullProgressBox" class="hidden space-y-1">
+          <div class="flex justify-between text-[10px] text-slate-400">
+            <span id="remotePullMessage">Đang tải...</span>
+            <span id="remotePullPct" class="font-mono text-sky-400">0%</span>
+          </div>
+          <div class="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
+            <div id="remotePullBar" class="bg-sky-500 h-full w-0 transition-all duration-200"></div>
+          </div>
+        </div>
+      </div>
+
       <!-- Directory Selector -->
       <div class="p-3 border-b border-slate-800/80 space-y-2">
         <div class="flex items-center justify-between text-xs font-bold text-slate-300">
@@ -118,8 +154,8 @@
           <input 
             type="text" 
             id="folderInput" 
-            value="VIDEO_TRAIN" 
-            placeholder="VIDEO_TRAIN" 
+            value="{{ default_folder or 'VIDEO' }}" 
+            placeholder="{{ default_folder or 'VIDEO' }}" 
             class="flex-1 px-2.5 py-1 text-xs bg-slate-950 border border-slate-700 rounded text-slate-200 focus:outline-none focus:border-sky-500 font-mono"
           >
           <button 
@@ -289,6 +325,10 @@
         <div class="flex items-center gap-1.5 min-w-max text-xs">
           <span class="text-slate-500 font-bold text-[11px] uppercase tracking-wider pr-1">Bước:</span>
           
+          <button id="btnPrevStep" title="Quay về bước trước (Phím tắt: ,)" class="px-2 py-1 bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white rounded-md border border-slate-700 transition-colors flex items-center gap-1 font-semibold text-xs shrink-0">
+            <span>◀</span> <kbd class="kbd-badge">,</kbd>
+          </button>
+
           <button data-step="B1" class="step-pill step-pill-b1 active px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1">
             <span class="step-dot empty"></span> <span>B1: Tháo FC</span> <kbd class="kbd-badge">1</kbd>
           </button>
@@ -318,6 +358,10 @@
           </button>
           <button data-step="B9" class="step-pill step-pill-b9 px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1">
             <span class="step-dot empty"></span> <span>B9: Khóa vỏ</span> <kbd class="kbd-badge">0</kbd>
+          </button>
+
+          <button id="btnNextStep" title="Lên bước sau (Phím tắt: .)" class="px-2 py-1 bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white rounded-md border border-slate-700 transition-colors flex items-center gap-1 font-semibold text-xs shrink-0">
+            <kbd class="kbd-badge">.</kbd> <span>▶</span>
           </button>
           <button data-step="B0" class="step-pill step-pill-b0 px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1 text-slate-400">
             <span>B0: Nghỉ / Tự động</span>
@@ -378,9 +422,11 @@
         <!-- Current Step Readout Box -->
         <div class="bg-slate-950/80 rounded-xl p-3 border border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div class="flex items-center gap-3 flex-wrap">
-            <div class="flex items-center gap-2">
+            <div class="flex items-center gap-1.5">
               <span class="text-slate-400 font-medium">Đang chọn:</span>
+              <button id="btnPrevStepQuick" title="Quay về bước trước (Phím tắt: ,)" class="px-1.5 py-0.5 bg-slate-800/90 hover:bg-slate-700 text-slate-300 hover:text-white rounded border border-slate-700 text-xs font-bold transition-colors">◀</button>
               <span id="curStepLabel" class="font-bold text-blue-400 text-sm">B1: Tháo Đầu Fast Connector</span>
+              <button id="btnNextStepQuick" title="Lên bước sau (Phím tắt: .)" class="px-1.5 py-0.5 bg-slate-800/90 hover:bg-slate-700 text-slate-300 hover:text-white rounded border border-slate-700 text-xs font-bold transition-colors">▶</button>
             </div>
 
             <!-- Auto-Advance Toggle -->
@@ -536,6 +582,14 @@
             class="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs sm:text-sm rounded-lg shadow-md transition-colors flex items-center gap-1.5"
           >
             <span>💾</span> <span>Lưu JSON</span> <kbd class="kbd-badge text-white/80 bg-blue-700 border-blue-500">Ctrl+S</kbd>
+          </button>
+
+          <button
+            id="btnSaveAndUploadRemote"
+            type="button"
+            class="hidden px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs sm:text-sm rounded-lg shadow-md transition-colors items-center gap-1.5"
+          >
+            <span>☁️</span> <span>Lưu & Upload Web</span>
           </button>
 
           <!-- Trigger Slicing Modal -->
@@ -865,12 +919,20 @@
               <td class="py-2 text-rose-300 font-bold">🔴 Đặt mốc END tại frame hiện tại</td>
             </tr>
             <tr>
+              <td class="py-2"><kbd class="kbd-badge text-emerald-400">S</kbd> ➔ <kbd class="kbd-badge text-amber-400">K</kbd> ➔ <kbd class="kbd-badge text-rose-400">E</kbd></td>
+              <td class="py-2 text-sky-200">Luồng gán bắt buộc: S ➔ K ➔ E (START &lt; KEY &lt; END)</td>
+            </tr>
+            <tr>
               <td class="py-2"><kbd class="kbd-badge">Delete</kbd> / <kbd class="kbd-badge">Backspace</kbd></td>
               <td class="py-2 text-slate-300">Xóa các mốc của bước đang chọn</td>
             </tr>
             <tr>
               <td class="py-2"><kbd class="kbd-badge">1</kbd> .. <kbd class="kbd-badge">9</kbd>, <kbd class="kbd-badge">0</kbd></td>
               <td class="py-2 text-slate-300">Chuyển nhanh bước thao tác (B1..B9)</td>
+            </tr>
+            <tr>
+              <td class="py-2"><kbd class="kbd-badge">,</kbd> / <kbd class="kbd-badge">.</kbd></td>
+              <td class="py-2 text-slate-300">Quay về bước trước / Lên bước sau (B1 ⇄ B9)</td>
             </tr>
             <tr>
               <td class="py-2"><kbd class="kbd-badge">Ctrl</kbd> + <kbd class="kbd-badge">S</kbd></td>
@@ -905,6 +967,73 @@
   </div>
 
 
+  <!-- Remote Settings Modal -->
+  <div id="remoteSettingsModal" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-5 space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 class="text-sm font-extrabold text-white">⚙️ Cấu hình kết nối Web KTTC_FC</h3>
+        <button id="btnCloseRemoteSettings" type="button" class="text-slate-400 hover:text-white">✕</button>
+      </div>
+      <div class="space-y-3 text-xs">
+        <div>
+          <label class="block font-bold text-slate-300 mb-1">Server URL</label>
+          <input id="inputRemoteServerUrl" type="text" placeholder="https://your-kttc-domain.com" class="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-200 font-mono">
+        </div>
+        <div>
+          <label class="block font-bold text-slate-300 mb-1">Labeler API Key (x-labeler-key)</label>
+          <input id="inputRemoteApiKey" type="password" placeholder="Nhập key mới hoặc để trống nếu giữ nguyên" class="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-200 font-mono">
+          <p id="remoteKeyHint" class="text-[11px] text-slate-400 mt-1"></p>
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 pt-2 border-t border-slate-800">
+        <button id="btnCancelRemoteSettings" type="button" class="px-3 py-1.5 text-xs bg-slate-800 text-slate-300 rounded-lg">Hủy</button>
+        <button id="btnSaveRemoteSettings" type="button" class="px-4 py-1.5 text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white rounded-lg">Lưu & Kết nối</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Incomplete Steps Confirmation Modal -->
+  <div id="remoteConfirmModal" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="w-full max-w-md rounded-2xl border border-amber-500/40 bg-slate-900 p-5 space-y-4 shadow-2xl">
+      <h3 class="text-sm font-extrabold text-amber-300">⚠️ Xác nhận Upload nhãn thiếu bước</h3>
+      <p id="remoteConfirmMessage" class="text-xs text-slate-300 leading-relaxed"></p>
+      <div class="flex justify-end gap-2 pt-2 border-t border-slate-800">
+        <button id="btnRemoteConfirmCancel" type="button" class="px-3 py-1.5 text-xs bg-slate-800 text-slate-300 rounded-lg">Quay lại gán tiếp</button>
+        <button id="btnRemoteConfirmOk" type="button" class="px-4 py-1.5 text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white rounded-lg">Xác nhận vẫn Upload</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Remote Pull Blocking Lock Overlay Modal -->
+  <div id="remotePullLockModal" class="hidden fixed inset-0 z-[100] bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="w-full max-w-md rounded-2xl border border-sky-500/40 bg-slate-900 p-6 space-y-4 shadow-2xl">
+      <div class="space-y-1">
+        <h3 class="text-base font-extrabold text-white flex items-center gap-2">
+          <span>⬇️ Đang tải video từ Web KTTC_FC...</span>
+        </h3>
+        <p class="text-xs text-slate-400">
+          Ứng dụng tạm khóa thao tác trong khi tải video để đảm bảo đồng bộ dữ liệu an toàn.
+        </p>
+      </div>
+      <div class="space-y-2">
+        <div class="flex items-center justify-between text-xs">
+          <span id="remotePullLockStats" class="font-mono text-slate-300">0 / 0 video • 0.0 / 0.0 MB</span>
+          <span id="remotePullLockPct" class="font-mono font-bold text-sky-400">0%</span>
+        </div>
+        <div class="w-full bg-slate-800 h-3 rounded-full overflow-hidden">
+          <div id="remotePullLockBar" class="progress-striped bg-gradient-to-r from-sky-500 to-indigo-500 h-full w-0 transition-all duration-200"></div>
+        </div>
+        <p id="remotePullLockMessage" class="text-xs text-slate-300 font-medium truncate">Đang chuẩn bị tải video...</p>
+      </div>
+      <div id="remotePullLockError" class="hidden p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs leading-relaxed"></div>
+      <div class="flex justify-end">
+        <button id="btnClosePullLockModal" type="button" class="hidden px-4 py-1.5 text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg">
+          Đóng
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- ====================================================================
        FLOATING TOAST NOTIFICATION
        ==================================================================== -->
@@ -920,6 +1049,6 @@
   <script src="/static/js/guide_data.js"></script>
   <script src="/static/js/timeline.js"></script>
   <script src="/static/js/app.js"></script>
-
+  <script src="/static/js/remote_sync.js"></script>
 </body>
 </html>

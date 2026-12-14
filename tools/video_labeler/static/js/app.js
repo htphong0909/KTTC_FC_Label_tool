@@ -7,7 +7,7 @@
 
 class AppController {
   constructor() {
-    this.currentFolder = "VIDEO_TRAIN";
+    this.currentFolder = "VIDEO";
     this.videos = [];
     this.filteredVideos = [];
     this.currentVideo = null;
@@ -31,6 +31,7 @@ class AppController {
     this.statusFilter = "all";
     this.searchQuery = "";
     this.isDirty = false;
+    this._playlistReqSeq = 0;
     this.autoSaveTimer = null;
     this.sliceJobId = null;
     this.slicePollInterval = null;
@@ -48,6 +49,7 @@ class AppController {
     this.wasMutedBeforeDrag = false;
 
     this.initElements();
+    this.currentFolder = this.folderInput?.value.trim() || "VIDEO";
     this.initTimeline();
     this.bindEvents();
     this.initAutoSave();
@@ -101,8 +103,12 @@ class AppController {
     this.btnMute = document.getElementById("btnMute");
     this.volumeSlider = document.getElementById("volumeSlider");
 
-    // Step Navigation Pills
+    // Step Navigation Pills & Prev/Next buttons
     this.stepPills = document.querySelectorAll(".step-pill");
+    this.btnPrevStep = document.getElementById("btnPrevStep");
+    this.btnNextStep = document.getElementById("btnNextStep");
+    this.btnPrevStepQuick = document.getElementById("btnPrevStepQuick");
+    this.btnNextStepQuick = document.getElementById("btnNextStepQuick");
 
     // 3-Point Action Buttons & Readout
     this.btnSetStart = document.getElementById("btnSetStart");
@@ -253,18 +259,18 @@ class AppController {
   bindEvents() {
     // Folder loading
     this.btnConfirmFolder?.addEventListener("click", () => {
-      this.currentFolder = this.folderInput.value.trim() || "VIDEO_TRAIN";
+      this.currentFolder = this.folderInput.value.trim() || "VIDEO";
       this.loadPlaylist(this.currentFolder);
     });
 
     this.btnLoadFolder?.addEventListener("click", () => {
-      this.currentFolder = this.folderInput.value.trim() || "VIDEO_TRAIN";
+      this.currentFolder = this.folderInput.value.trim() || "VIDEO";
       this.loadPlaylist(this.currentFolder);
     });
 
     this.folderInput?.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
-        this.currentFolder = this.folderInput.value.trim() || "VIDEO_TRAIN";
+        this.currentFolder = this.folderInput.value.trim() || "VIDEO";
         this.loadPlaylist(this.currentFolder);
       }
     });
@@ -332,11 +338,42 @@ class AppController {
       });
     });
 
+    // Step Previous / Next Buttons (, and .)
+    this.btnPrevStep?.addEventListener("click", () => this.stepRelative(-1));
+    this.btnNextStep?.addEventListener("click", () => this.stepRelative(1));
+    this.btnPrevStepQuick?.addEventListener("click", () => this.stepRelative(-1));
+    this.btnNextStepQuick?.addEventListener("click", () => this.stepRelative(1));
+
     // 3-Point Action Buttons
     this.btnSetStart?.addEventListener("click", () => this.setMark("start"));
     this.btnSetKey?.addEventListener("click", () => this.setMark("key"));
     this.btnSetEnd?.addEventListener("click", () => this.setMark("end"));
     this.btnClearStep?.addEventListener("click", () => this.clearActiveStep());
+
+    // Click on readout timestamp to jump directly to that point
+    this.curStepStart?.addEventListener("click", () => {
+      const s = this.eventsByStep[this.activeStep]?.start_sec;
+      if (s !== null && s !== undefined && !isNaN(s) && this.videoPlayer) {
+        this.videoPlayer.currentTime = s;
+        this.showToast(`Nhảy tới mốc START: ${this.formatTime(s)}`, "🟢");
+      }
+    });
+
+    this.curStepKey?.addEventListener("click", () => {
+      const k = this.eventsByStep[this.activeStep]?.key_sec;
+      if (k !== null && k !== undefined && !isNaN(k) && this.videoPlayer) {
+        this.videoPlayer.currentTime = k;
+        this.showToast(`Nhảy tới mốc KEY_TIME: ${this.formatTime(k)}`, "⭐");
+      }
+    });
+
+    this.curStepEnd?.addEventListener("click", () => {
+      const e = this.eventsByStep[this.activeStep]?.end_sec;
+      if (e !== null && e !== undefined && !isNaN(e) && this.videoPlayer) {
+        this.videoPlayer.currentTime = e;
+        this.showToast(`Nhảy tới mốc END: ${this.formatTime(e)}`, "🔴");
+      }
+    });
 
     // Timeline Zoom controls
     this.timelineZoom?.addEventListener("input", (e) => {
@@ -471,16 +508,23 @@ class AppController {
    * Load Video Playlist from Backend REST API
    */
   async loadPlaylist(folder) {
+    const reqId = ++this._playlistReqSeq;
     if (this.videoList) {
-      this.videoList.innerHTML = `<div class="p-6 text-center text-xs text-slate-500 italic">Đang tải danh sách video từ "${folder}"...</div>`;
+      this.videoList.textContent = "";
+      const loadingEl = document.createElement("div");
+      loadingEl.className = "p-6 text-center text-xs text-slate-500 italic";
+      loadingEl.textContent = `Đang tải danh sách video từ "${folder}"...`;
+      this.videoList.appendChild(loadingEl);
     }
 
     try {
       const res = await fetch(`/api/videos?folder=${encodeURIComponent(folder)}`);
+      if (reqId !== this._playlistReqSeq) return;
       if (!res.ok) {
         throw new Error(`Không thể tải thư mục (HTTP ${res.status})`);
       }
       const data = await res.json();
+      if (reqId !== this._playlistReqSeq) return;
       this.videos = data.videos || [];
       this.filterAndRenderPlaylist();
       this.updateProgressStats();
@@ -490,8 +534,13 @@ class AppController {
         this.selectVideo(this.videos[0]);
       }
     } catch (err) {
+      if (reqId !== this._playlistReqSeq) return;
       if (this.videoList) {
-        this.videoList.innerHTML = `<div class="p-6 text-center text-xs text-rose-400">❌ Lỗi: ${err.message}</div>`;
+        this.videoList.textContent = "";
+        const errEl = document.createElement("div");
+        errEl.className = "p-6 text-center text-xs text-rose-400";
+        errEl.textContent = `❌ Lỗi: ${err.message}`;
+        this.videoList.appendChild(errEl);
       }
       this.showToast(`Lỗi tải playlist: ${err.message}`, "❌");
     }
@@ -502,8 +551,10 @@ class AppController {
    */
   filterAndRenderPlaylist() {
     this.filteredVideos = this.videos.filter((v) => {
-      // Filter by search query
-      if (this.searchQuery && !v.name.toLowerCase().includes(this.searchQuery)) {
+      // Filter by search query (match video name or remote category name)
+      const nameMatch = v.name.toLowerCase().includes(this.searchQuery);
+      const categoryMatch = (v.remote_meta?.category_name || "").toLowerCase().includes(this.searchQuery);
+      if (this.searchQuery && !nameMatch && !categoryMatch) {
         return false;
       }
       // Filter by status tab
@@ -517,25 +568,28 @@ class AppController {
   }
 
   /**
-   * Render HTML for video items in Playlist
+   * Render DOM items safely for video items in Playlist
    */
   renderPlaylist() {
     if (!this.videoList) return;
+    this.videoList.textContent = "";
 
     if (this.filteredVideos.length === 0) {
-      this.videoList.innerHTML = `<div class="p-6 text-center text-xs text-slate-500 italic">Không tìm thấy video phù hợp</div>`;
+      const emptyEl = document.createElement("div");
+      emptyEl.className = "p-6 text-center text-xs text-slate-500 italic";
+      emptyEl.textContent = "Không tìm thấy video phù hợp";
+      this.videoList.appendChild(emptyEl);
       return;
     }
 
-    this.videoList.innerHTML = "";
+    const fragment = document.createDocumentFragment();
     this.filteredVideos.forEach((video) => {
       const isActive = this.currentVideo && this.currentVideo.rel_path === video.rel_path;
       const item = document.createElement("div");
-      item.className = `video-item p-2.5 cursor-pointer flex items-center justify-between text-xs select-none ${
+      item.className = `video-item p-2.5 cursor-pointer flex items-center justify-between gap-2 text-xs select-none ${
         isActive ? "active" : ""
       }`;
 
-      // Status badge styling
       let badgeClass = "badge-status-not_annotated";
       let statusText = "Chưa gán";
       if (video.status === "annotated") {
@@ -546,21 +600,90 @@ class AppController {
         statusText = "Đang gán";
       }
 
+      const leftCol = document.createElement("div");
+      leftCol.className = "min-w-0 flex-1 pr-1";
+
+      const titleEl = document.createElement("div");
+      titleEl.className = `font-bold text-slate-200 truncate ${isActive ? "text-sky-400" : ""}`;
+      titleEl.textContent = video.name;
+
+      const metaEl = document.createElement("div");
+      metaEl.className = "text-[10px] text-slate-500 font-mono mt-0.5 flex flex-wrap items-center gap-1";
       const sizeMB = (video.size_bytes / (1024 * 1024)).toFixed(1);
+      const syncStatus = video.remote_meta?.sync_status;
+      const isRejectedOwner = syncStatus === "rejected_owner";
+      const metaText = document.createElement("span");
+      if (video.remote_meta) {
+        metaText.textContent = isRejectedOwner
+          ? `${sizeMB} MB`
+          : `${sizeMB} MB • ${syncStatus === "uploaded" ? "☁️ Đã Upload" : "⏳ Chờ Upload"}`;
+      } else {
+        metaText.textContent = `${sizeMB} MB`;
+      }
+      metaEl.appendChild(metaText);
 
-      item.innerHTML = `
-        <div class="min-w-0 flex-1 pr-2">
-          <div class="font-bold text-slate-200 truncate ${isActive ? "text-sky-400" : ""}">${video.name}</div>
-          <div class="text-[10px] text-slate-500 font-mono mt-0.5">${sizeMB} MB</div>
-        </div>
-        <span class="${badgeClass} px-2 py-0.5 text-[9px] font-bold rounded-full uppercase tracking-wider shrink-0">
-          ${statusText}
-        </span>
-      `;
+      if (isRejectedOwner) {
+        const ownerBadge = document.createElement("span");
+        ownerBadge.className = "px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 font-sans font-bold text-[9px]";
+        ownerBadge.textContent = "⚠️ Đã chuyển/Thu hồi";
+        ownerBadge.title = video.remote_meta.owner_error || "Video không còn thuộc người gán này";
+        metaEl.appendChild(ownerBadge);
+      }
 
+      const categoryName = video.remote_meta?.category_name
+        ? String(video.remote_meta.category_name).trim()
+        : "";
+      if (categoryName) {
+        const catBadge = document.createElement("span");
+        catBadge.className = "px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 font-sans font-semibold text-[9px] truncate max-w-[140px]";
+        catBadge.textContent = categoryName;
+        catBadge.title = categoryName;
+        metaEl.appendChild(catBadge);
+      }
+
+      leftCol.appendChild(titleEl);
+      leftCol.appendChild(metaEl);
+
+      const rightCol = document.createElement("div");
+      rightCol.className = "flex items-center gap-1 shrink-0";
+
+      const statusBadge = document.createElement("span");
+      statusBadge.className = `${badgeClass} px-2 py-0.5 text-[9px] font-bold rounded-full uppercase tracking-wider`;
+      statusBadge.textContent = statusText;
+      rightCol.appendChild(statusBadge);
+
+      if (video.remote_meta && window.remoteSync) {
+        if (isRejectedOwner) {
+          const cleanBtn = document.createElement("button");
+          cleanBtn.type = "button";
+          cleanBtn.title = "Dọn file video khỏi máy (giữ lại JSON)";
+          cleanBtn.className = "px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white text-[10px] font-bold";
+          cleanBtn.textContent = "🗑️";
+          cleanBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            window.remoteSync.cleanupLocalClip(video);
+          });
+          rightCol.appendChild(cleanBtn);
+        } else {
+          const upBtn = document.createElement("button");
+          upBtn.type = "button";
+          upBtn.title = "Upload nhãn lên Web";
+          upBtn.className = "px-1.5 py-0.5 rounded bg-indigo-600/80 hover:bg-indigo-500 text-white text-[10px] font-bold";
+          upBtn.textContent = "⬆️";
+          upBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            window.remoteSync.uploadVideo(video, false);
+          });
+          rightCol.appendChild(upBtn);
+        }
+      }
+
+      item.appendChild(leftCol);
+      item.appendChild(rightCol);
       item.addEventListener("click", () => this.selectVideo(video));
-      this.videoList.appendChild(item);
+      fragment.appendChild(item);
     });
+    this.videoList.appendChild(fragment);
   }
 
   /**
@@ -600,6 +723,7 @@ class AppController {
     if (this.videoEmptyPrompt) this.videoEmptyPrompt.classList.add("hidden");
 
     this.updateVideoStatusBadge(video.status);
+    window.remoteSync?.onVideoSelected(video);
     this.renderPlaylist();
 
     // Reset in-memory annotations
@@ -908,6 +1032,28 @@ class AppController {
   }
 
   /**
+   * Switch to relative step (-1 for previous, +1 for next)
+   */
+  stepRelative(delta) {
+    const steps = ["B1", "B2", "B3", "B4", "B5", "B6a", "B6b", "B7", "B8", "B9"];
+    let idx = steps.indexOf(this.activeStep);
+    if (idx === -1) {
+      this.setActiveStep(delta > 0 ? steps[0] : steps[steps.length - 1]);
+      return;
+    }
+    const targetIdx = idx + delta;
+    if (targetIdx < 0) {
+      this.showToast("Đang ở bước đầu tiên (B1)", "ℹ️");
+      return;
+    }
+    if (targetIdx >= steps.length) {
+      this.showToast("Đang ở bước cuối cùng (B9)", "ℹ️");
+      return;
+    }
+    this.setActiveStep(steps[targetIdx]);
+  }
+
+  /**
    * Check if a step has all 3 valid marks: start < key < end
    */
   isStepCompleted(step) {
@@ -969,13 +1115,65 @@ class AppController {
       this.eventsByStep[step] = { start_sec: null, key_sec: null, end_sec: null };
     }
 
+    const cur = this.eventsByStep[step];
+    const s = cur.start_sec !== null && cur.start_sec !== undefined && !isNaN(cur.start_sec) ? Number(cur.start_sec) : null;
+    const k = cur.key_sec !== null && cur.key_sec !== undefined && !isNaN(cur.key_sec) ? Number(cur.key_sec) : null;
+    const e = cur.end_sec !== null && cur.end_sec !== undefined && !isNaN(cur.end_sec) ? Number(cur.end_sec) : null;
+
     if (type === "start") {
+      // START validation:
+      // Không cho đặt START sau END
+      if (e !== null && t >= e) {
+        this.showToast(`[${step}] Không thể đặt: START (${this.formatTime(t)}) phải trước END (${this.formatTime(e)})!`, "⚠️");
+        return;
+      }
+      // Không cho đặt START sau KEY_TIME
+      if (k !== null && t >= k) {
+        this.showToast(`[${step}] Không thể đặt: START (${this.formatTime(t)}) phải trước KEY_TIME (${this.formatTime(k)})!`, "⚠️");
+        return;
+      }
       this.eventsByStep[step].start_sec = t;
       this.showToast(`[${step}] Đã đặt START: ${this.formatTime(t)}`, "🟢");
     } else if (type === "key") {
+      // KEY validation:
+      // Luồng bắt buộc: S -> K -> E (phải có START trước)
+      if (s === null) {
+        this.showToast(`[${step}] Vui lòng đặt START (S) trước khi đặt KEY_TIME (K)!`, "⚠️");
+        return;
+      }
+      // Không cho đặt KEY trước hoặc bằng START
+      if (t <= s) {
+        this.showToast(`[${step}] Không thể đặt: KEY_TIME (${this.formatTime(t)}) phải sau START (${this.formatTime(s)})!`, "⚠️");
+        return;
+      }
+      // Không cho đặt KEY sau hoặc bằng END (nếu đã có END)
+      if (e !== null && t >= e) {
+        this.showToast(`[${step}] Không thể đặt: KEY_TIME (${this.formatTime(t)}) phải trước END (${this.formatTime(e)})!`, "⚠️");
+        return;
+      }
       this.eventsByStep[step].key_sec = t;
       this.showToast(`[${step}] Đã đặt KEY_TIME: ${this.formatTime(t)}`, "⭐");
     } else if (type === "end") {
+      // END validation:
+      // Luồng bắt buộc: S -> K -> E (phải có START và KEY_TIME trước)
+      if (s === null) {
+        this.showToast(`[${step}] Vui lòng đặt START (S) trước khi đặt END (E)!`, "⚠️");
+        return;
+      }
+      if (k === null) {
+        this.showToast(`[${step}] Vui lòng đặt KEY_TIME (K) trước khi đặt END (E)! (Luồng chuẩn: S ➔ K ➔ E)`, "⚠️");
+        return;
+      }
+      // Không cho đặt END trước hoặc bằng START
+      if (t <= s) {
+        this.showToast(`[${step}] Không thể đặt: END (${this.formatTime(t)}) phải sau START (${this.formatTime(s)})!`, "⚠️");
+        return;
+      }
+      // Không cho đặt END trước hoặc bằng KEY
+      if (t <= k) {
+        this.showToast(`[${step}] Không thể đặt: END (${this.formatTime(t)}) phải sau KEY_TIME (${this.formatTime(k)})!`, "⚠️");
+        return;
+      }
       this.eventsByStep[step].end_sec = t;
       this.showToast(`[${step}] Đã đặt END: ${this.formatTime(t)}`, "🔴");
     }
@@ -1029,9 +1227,57 @@ class AppController {
     const k = data ? data.key_sec : null;
     const e = data ? data.end_sec : null;
 
-    if (this.curStepStart) this.curStepStart.textContent = s !== null ? this.formatTime(s) : "--:--.---";
-    if (this.curStepKey) this.curStepKey.textContent = k !== null ? this.formatTime(k) : "--:--.---";
-    if (this.curStepEnd) this.curStepEnd.textContent = e !== null ? this.formatTime(e) : "--:--.---";
+    if (this.curStepStart) {
+      this.curStepStart.textContent = s !== null ? this.formatTime(s) : "--:--.---";
+      if (s !== null) {
+        this.curStepStart.className = "text-emerald-400 font-bold bg-emerald-950/60 px-1.5 py-0.5 rounded border border-emerald-500/40 cursor-pointer hover:underline transition-all";
+        this.curStepStart.title = `Nhảy tới mốc START (${this.formatTime(s)})`;
+      } else {
+        this.curStepStart.className = "text-slate-400 font-bold";
+        this.curStepStart.title = "";
+      }
+    }
+
+    if (this.curStepKey) {
+      this.curStepKey.textContent = k !== null ? this.formatTime(k) : "--:--.---";
+      if (k !== null) {
+        this.curStepKey.className = "text-amber-300 font-bold bg-amber-950/60 px-1.5 py-0.5 rounded border border-amber-500/40 cursor-pointer hover:underline transition-all";
+        this.curStepKey.title = `Nhảy tới mốc KEY_TIME ⭐ (${this.formatTime(k)})`;
+      } else {
+        this.curStepKey.className = "text-slate-400 font-bold";
+        this.curStepKey.title = "";
+      }
+    }
+
+    if (this.curStepEnd) {
+      this.curStepEnd.textContent = e !== null ? this.formatTime(e) : "--:--.---";
+      if (e !== null) {
+        this.curStepEnd.className = "text-rose-400 font-bold bg-rose-950/60 px-1.5 py-0.5 rounded border border-rose-500/40 cursor-pointer hover:underline transition-all";
+        this.curStepEnd.title = `Nhảy tới mốc END (${this.formatTime(e)})`;
+      } else {
+        this.curStepEnd.className = "text-slate-400 font-bold";
+        this.curStepEnd.title = "";
+      }
+    }
+
+    // Toggle active ring highlight on action buttons & show flow readiness (S -> K -> E)
+    if (this.btnSetStart) {
+      this.btnSetStart.classList.toggle("ring-2", s !== null);
+      this.btnSetStart.classList.toggle("ring-emerald-400", s !== null);
+    }
+    if (this.btnSetKey) {
+      this.btnSetKey.classList.toggle("ring-2", k !== null);
+      this.btnSetKey.classList.toggle("ring-amber-400", k !== null);
+      this.btnSetKey.classList.toggle("opacity-50", s === null);
+      this.btnSetKey.title = s === null ? "Cần đặt mốc START (S) trước (Luồng: S ➔ K ➔ E)" : "Đặt KEY_TIME (Phím K)";
+    }
+    if (this.btnSetEnd) {
+      this.btnSetEnd.classList.toggle("ring-2", e !== null);
+      this.btnSetEnd.classList.toggle("ring-rose-400", e !== null);
+      const canSetE = s !== null && k !== null;
+      this.btnSetEnd.classList.toggle("opacity-50", !canSetE);
+      this.btnSetEnd.title = !canSetE ? "Cần đặt mốc START (S) và KEY_TIME (K) trước (Luồng: S ➔ K ➔ E)" : "Đặt END (Phím E)";
+    }
 
     let durText = "-- s";
     if (s !== null && e !== null && e > s) {
@@ -1043,12 +1289,12 @@ class AppController {
     if (this.stepValidationAlert && this.stepValidationMsg) {
       let errorMsg = null;
 
-      if (s !== null && e !== null) {
-        if (e <= s) {
-          errorMsg = "Mốc thời gian không hợp lệ: START phải nhỏ hơn END.";
-        } else if (k !== null && (k <= s || k >= e)) {
-          errorMsg = "Mốc then chốt KEY_TIME phải nằm giữa khoảng (START, END) và không được trùng mốc.";
-        }
+      if (s !== null && k !== null && k <= s) {
+        errorMsg = "Mốc không hợp lệ: KEY_TIME phải lớn hơn START.";
+      } else if (s !== null && e !== null && e <= s) {
+        errorMsg = "Mốc thời gian không hợp lệ: START phải nhỏ hơn END.";
+      } else if (k !== null && e !== null && e <= k) {
+        errorMsg = "Mốc không hợp lệ: END phải lớn hơn KEY_TIME.";
       }
 
       if (errorMsg) {
@@ -1176,7 +1422,7 @@ class AppController {
   async saveAnnotation() {
     if (!this.currentVideo) {
       this.showToast("Chưa chọn video để lưu!", "⚠️");
-      return;
+      return false;
     }
 
     // Collect events
@@ -1233,7 +1479,7 @@ class AppController {
 
     if (validationErrors.length > 0) {
       this.showToast(`Lỗi: ${validationErrors[0]}`, "❌");
-      return;
+      return false;
     }
 
     const payload = {
@@ -1277,8 +1523,10 @@ class AppController {
       this.updateVideoStatusBadge(newStatus);
       this.updateProgressStats();
       this.renderPlaylist();
+      return true;
     } catch (err) {
       this.showToast(`Lỗi lưu nhãn: ${err.message}`, "❌");
+      return false;
     }
   }
 
@@ -1514,6 +1762,20 @@ class AppController {
    * Global Keyboard Shortcuts Handler
    */
   handleGlobalKeyDown(e) {
+    if (window.remoteSync?.isPullLocked) {
+      e.preventDefault();
+      return;
+    }
+
+    // Escape -> Close Modals (works even when typing in modal inputs)
+    if (e.key === "Escape") {
+      this.closeHelpModal();
+      this.closeSliceModal();
+      window.remoteSync?.closeSettings?.();
+      window.remoteSync?.closeConfirmModal?.();
+      return;
+    }
+
     // Ignore keystrokes when typing inside inputs / textareas
     if (["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) {
       return;
@@ -1626,6 +1888,18 @@ class AppController {
       if (e.key === "0") { this.setActiveStep("B9"); return; }
     }
 
+    // Step Navigation: "," for Previous Step, "." for Next Step
+    if ((e.key === "," || e.key === "<") && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      e.preventDefault();
+      this.stepRelative(-1);
+      return;
+    }
+    if ((e.key === "." || e.key === ">") && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      e.preventDefault();
+      this.stepRelative(1);
+      return;
+    }
+
     // Help modal toggle (?)
     if (e.key === "?" || (e.shiftKey && e.key === "/")) {
       e.preventDefault();
@@ -1634,13 +1908,6 @@ class AppController {
       } else {
         this.closeHelpModal();
       }
-      return;
-    }
-
-    // Escape -> Close Modals
-    if (e.key === "Escape") {
-      this.closeHelpModal();
-      this.closeSliceModal();
       return;
     }
   }

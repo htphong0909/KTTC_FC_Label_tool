@@ -28,9 +28,9 @@ STEP_DEFINITIONS = {
     "B2": {
         "name": "B2: Cắt dây treo",
         "full_name": "Bước 2: Tách & Cắt Dây Treo Kim Loại",
-        "S": "khoảnh khắc KTV dùng kiềm cắt cắt tách đôi đầu lõi và treo",
+        "S": "khoảnh khắc KTV cầm kiềm cắt chuẩn bị cắt",
         "Key": "khoảnh khắc KTV đang kéo tách đôi lõi và dây treo",
-        "E": "KTV bấm cắt dây treo",
+        "E": "khoảnh khắc dây treo bị cắt lìa",
         "files": {"S": "B2_1.jpg", "Key": "B2_2.jpg", "E": "B2_3.jpg"},
         "files_alt": {"S": "B2_S.jpg", "Key": "B2_Key.jpg", "E": "B2_E.jpg"},
     },

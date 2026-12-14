@@ -14,6 +14,7 @@ __pycache__/
 # Distribution / packaging
 build/
 dist/
+*.spec
 *.egg-info/
 
 # IDE configurations
@@ -29,3 +30,9 @@ Desktop.ini
 
 # Logs
 *.log
+
+# Remote Web Labeling Sync secrets and temp queue
+remote_config.json
+VIDEO/remote_queue/
+VIDEO_TRAIN/remote_queue/
+*.part

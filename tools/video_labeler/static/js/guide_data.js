@@ -65,9 +65,9 @@ const GUIDE_STEPS = {
     "color": "#dc2626",
     "badge_class": "bg-red-600 text-white",
     "moments": {
-      "S": "Khoảnh khắc KTV dùng kiềm cắt cắt tách đôi đầu lõi và treo",
+      "S": "Khoảnh khắc KTV cầm kiềm cắt chuẩn bị cắt",
       "Key": "Khoảnh khắc KTV đang kéo tách đôi lõi và dây treo",
-      "E": "KTV bấm cắt dây treo"
+      "E": "Khoảnh khắc dây treo bị cắt lìa"
     },
     "images": {
       "start": {
@@ -76,7 +76,7 @@ const GUIDE_STEPS = {
         "label": "Start",
         "time": "00:03.40",
         "frame": 102,
-        "desc": "Start: 00:03.40 (KTV dùng kiềm cắt cắt tách đôi đầu lõi và treo)"
+        "desc": "Start: 00:03.40 (Khoảnh khắc KTV cầm kiềm cắt chuẩn bị cắt)"
       },
       "key": {
         "file": "B2_2.jpg",
@@ -92,7 +92,7 @@ const GUIDE_STEPS = {
         "label": "End",
         "time": "00:11.07",
         "frame": 332,
-        "desc": "End: 00:11.07 (KTV bấm cắt dây treo)"
+        "desc": "End: 00:11.07 (Khoảnh khắc dây treo bị cắt lìa)"
       }
     }
   },

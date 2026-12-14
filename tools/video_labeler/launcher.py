@@ -269,6 +269,9 @@ def launch_desktop_window(url: str):
 
 def ensure_dependencies():
     """Ensure required dependencies (Flask, cv2, Pillow, etc.) are installed."""
+    if getattr(sys, "frozen", False):
+        return
+
     missing = []
     try:
         import flask

@@ -257,6 +257,7 @@ class TimelineController {
 
   getStepAtX(x) {
     if (!this.events) return null;
+    // 1. Check full intervals first
     for (const [step, data] of Object.entries(this.events)) {
       if (!data) continue;
       const s = Number(data.start_sec);
@@ -266,6 +267,19 @@ class TimelineController {
         const x2 = this.timeToX(e);
         if (x >= x1 && x <= x2) {
           return step;
+        }
+      }
+    }
+    // 2. Check near partial markers (within 8px of S, K, or E)
+    for (const [step, data] of Object.entries(this.events)) {
+      if (!data) continue;
+      for (const field of ["key_sec", "start_sec", "end_sec"]) {
+        const val = Number(data[field]);
+        if (val !== null && !isNaN(val)) {
+          const xMark = this.timeToX(val);
+          if (Math.abs(x - xMark) <= 8) {
+            return step;
+          }
         }
       }
     }
@@ -397,6 +411,81 @@ class TimelineController {
       }
     }
     ctx.stroke();
+
+    // Draw Active Step Marker Pins on Ruler (S, ⭐K, E)
+    this.drawRulerPins(ctx, rulerHeight);
+  }
+
+  /**
+   * Draw S, ⭐K, E marker pins on the top Time Ruler for currently active step
+   */
+  drawRulerPins(ctx, rulerHeight) {
+    if (!this.events || !this.activeStep) return;
+    const data = this.events[this.activeStep];
+    if (!data) return;
+
+    const s = data.start_sec !== null && data.start_sec !== undefined ? Number(data.start_sec) : null;
+    const k = data.key_sec !== null && data.key_sec !== undefined ? Number(data.key_sec) : null;
+    const e = data.end_sec !== null && data.end_sec !== undefined ? Number(data.end_sec) : null;
+
+    ctx.save();
+
+    // 1. Start pin on ruler (green downwards triangle)
+    if (s !== null && !isNaN(s)) {
+      const x = this.timeToX(s);
+      ctx.fillStyle = "#10b981";
+      ctx.beginPath();
+      ctx.moveTo(x - 5, rulerHeight - 7);
+      ctx.lineTo(x + 5, rulerHeight - 7);
+      ctx.lineTo(x, rulerHeight);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = "#10b981";
+      ctx.font = "bold 8px 'Plus Jakarta Sans', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("S", x, rulerHeight - 9);
+    }
+
+    // 2. Key pin on ruler (Prominent Golden Diamond + Star)
+    if (k !== null && !isNaN(k)) {
+      const x = this.timeToX(k);
+      ctx.fillStyle = "#fbbf24";
+      ctx.strokeStyle = "#78350f";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, rulerHeight - 11);
+      ctx.lineTo(x + 5, rulerHeight - 5.5);
+      ctx.lineTo(x, rulerHeight);
+      ctx.lineTo(x - 5, rulerHeight - 5.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "#fbbf24";
+      ctx.font = "bold 8px 'Plus Jakarta Sans', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("K", x, rulerHeight - 9);
+    }
+
+    // 3. End pin on ruler (rose downwards triangle)
+    if (e !== null && !isNaN(e)) {
+      const x = this.timeToX(e);
+      ctx.fillStyle = "#f43f5e";
+      ctx.beginPath();
+      ctx.moveTo(x - 5, rulerHeight - 7);
+      ctx.lineTo(x + 5, rulerHeight - 7);
+      ctx.lineTo(x, rulerHeight);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = "#f43f5e";
+      ctx.font = "bold 8px 'Plus Jakarta Sans', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("E", x, rulerHeight - 9);
+    }
+
+    ctx.restore();
   }
 
   /**
@@ -512,121 +601,253 @@ class TimelineController {
       const isCurrentStep = step === this.activeStep;
       const baseColor = this.stepColors[step] || "#3b82f6";
 
-      // If only single points exist (partial)
-      if (s !== null && (e === null || isNaN(e))) {
-        // Draw start flag line
-        const xStart = this.timeToX(s);
-        ctx.save();
-        ctx.strokeStyle = "#10b981";
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(xStart, trackY);
-        ctx.lineTo(xStart, trackY + trackH);
-        ctx.stroke();
+      const hasFullInterval = s !== null && e !== null && !isNaN(s) && !isNaN(e) && s < e;
 
-        ctx.fillStyle = "#10b981";
-        ctx.font = "bold 10px 'Plus Jakarta Sans', sans-serif";
-        ctx.textAlign = "left";
-        ctx.fillText(`${step} [S]`, xStart + 3, trackY + 12);
-        ctx.restore();
-        continue;
-      }
-
-      // If full interval exists
-      if (s !== null && e !== null && !isNaN(s) && !isNaN(e)) {
-        const x1 = this.timeToX(s);
-        const x2 = this.timeToX(e);
-        const blockW = Math.max(4, x2 - x1);
-
-        // Validation checks
-        const isTimingValid = e > s && k !== null && !isNaN(k) && k > s && k < e;
-
+      // =========================================================================
+      // CASE 1: PARTIAL OR INVALID INTERVAL (s, k, or e partially set, or s >= e)
+      // =========================================================================
+      if (!hasFullInterval) {
         ctx.save();
 
-        // 1. Block Background
-        if (!isTimingValid) {
-          // Warning red background for invalid step
-          ctx.fillStyle = "rgba(239, 68, 68, 0.25)";
-        } else {
-          // Color block with gradient
-          const grad = ctx.createLinearGradient(x1, trackY, x1, trackY + trackH);
-          grad.addColorStop(0, this.hexToRgba(baseColor, 0.85));
-          grad.addColorStop(1, this.hexToRgba(baseColor, 0.65));
-          ctx.fillStyle = grad;
-        }
-        this.drawRoundedRect(ctx, x1, trackY, blockW, trackH, 4, true, false);
+        const hasS = s !== null && !isNaN(s);
+        const hasK = k !== null && !isNaN(k);
+        const hasE = e !== null && !isNaN(e);
 
-        // 2. Block Border
-        if (!isTimingValid) {
-          // Red warning border with dashed lines
-          ctx.strokeStyle = "#ef4444";
-          ctx.lineWidth = 2;
-          ctx.setLineDash([4, 2]);
-          this.drawRoundedRect(ctx, x1, trackY, blockW, trackH, 4, false, true);
-        } else if (isCurrentStep) {
-          // Active step highlight: thick white outline + outer glow
-          ctx.shadowColor = baseColor;
-          ctx.shadowBlur = 10;
-          ctx.strokeStyle = "#ffffff";
-          ctx.lineWidth = 2;
-          this.drawRoundedRect(ctx, x1, trackY, blockW, trackH, 4, false, true);
-        } else {
-          // Normal step border
-          ctx.strokeStyle = this.hexToRgba(baseColor, 0.9);
+        const xStart = hasS ? this.timeToX(s) : null;
+        const xKey = hasK ? this.timeToX(k) : null;
+        const xEnd = hasE ? this.timeToX(e) : null;
+
+        // A. Shaded connector bands for in-progress marking
+        if (hasS && hasK && xKey > xStart) {
+          // Progress band from S to K
+          ctx.fillStyle = "rgba(251, 191, 36, 0.14)";
+          this.drawRoundedRect(ctx, xStart, trackY, xKey - xStart, trackH, 4, true, false);
+
+          ctx.strokeStyle = "rgba(251, 191, 36, 0.4)";
           ctx.lineWidth = 1;
-          this.drawRoundedRect(ctx, x1, trackY, blockW, trackH, 4, false, true);
+          ctx.setLineDash([3, 3]);
+          this.drawRoundedRect(ctx, xStart, trackY, xKey - xStart, trackH, 4, false, true);
+          ctx.setLineDash([]);
+        } else if (hasK && hasE && xEnd > xKey && !hasS) {
+          // Progress band from K to E
+          ctx.fillStyle = "rgba(244, 63, 94, 0.14)";
+          this.drawRoundedRect(ctx, xKey, trackY, xEnd - xKey, trackH, 4, true, false);
+
+          ctx.strokeStyle = "rgba(244, 63, 94, 0.4)";
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]);
+          this.drawRoundedRect(ctx, xKey, trackY, xEnd - xKey, trackH, 4, false, true);
+          ctx.setLineDash([]);
         }
 
-        // 3. Step Label & Badges
-        ctx.shadowBlur = 0; // reset glow
-        ctx.fillStyle = "#ffffff";
-        ctx.font = "bold 11px 'Plus Jakarta Sans', sans-serif";
-        ctx.textAlign = "left";
-        ctx.textBaseline = "top";
+        // B. Draw START Line & Pin if present
+        if (hasS) {
+          ctx.strokeStyle = "#10b981";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(xStart, trackY);
+          ctx.lineTo(xStart, trackY + trackH);
+          ctx.stroke();
 
-        let labelText = step;
-        if (!isTimingValid) {
-          labelText = `⚠️ ${step}`;
+          // Start top pin
+          ctx.fillStyle = "#10b981";
+          ctx.beginPath();
+          ctx.moveTo(xStart, trackY);
+          ctx.lineTo(xStart + 4, trackY + 5);
+          ctx.lineTo(xStart, trackY + 10);
+          ctx.lineTo(xStart - 4, trackY + 5);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.fillStyle = "#10b981";
+          ctx.font = "bold 10px 'Plus Jakarta Sans', sans-serif";
+          ctx.textAlign = "left";
+          ctx.fillText(`${step} [S]`, xStart + 5, trackY + 12);
         }
 
-        if (blockW > 28) {
-          ctx.fillText(labelText, x1 + 6, trackY + 6);
-        }
-
-        // Duration text inside block if enough space
-        if (blockW > 70 && e > s) {
-          ctx.fillStyle = "rgba(255, 255, 255, 0.75)";
-          ctx.font = "9px 'JetBrains Mono', monospace";
-          ctx.fillText(`${(e - s).toFixed(2)}s`, x1 + 6, trackY + 22);
-        }
-
-        // 4. Draw Start & End Edge Markers
-        ctx.fillStyle = "#10b981"; // Green start marker
-        ctx.fillRect(x1, trackY, 2.5, trackH);
-
-        ctx.fillStyle = "#f43f5e"; // Rose end marker
-        ctx.fillRect(x2 - 2.5, trackY, 2.5, trackH);
-
-        // 5. Draw Golden Keyframe Star Indicator at key_sec
-        if (k !== null && !isNaN(k)) {
-          const xKey = this.timeToX(k);
-
-          // Vertical key line
+        // C. Draw KEYFRAME Line, Star, & Badge if present (Prominently shown!)
+        if (hasK) {
+          // Vertical amber dashed line
           ctx.strokeStyle = "#fbbf24";
-          ctx.lineWidth = 1.5;
-          ctx.setLineDash([2, 2]);
+          ctx.lineWidth = 2;
+          ctx.setLineDash([3, 2]);
           ctx.beginPath();
           ctx.moveTo(xKey, trackY);
           ctx.lineTo(xKey, trackY + trackH);
           ctx.stroke();
-          ctx.setLineDash([]); // clear dash
+          ctx.setLineDash([]);
 
-          // Golden Star
-          this.drawStar(ctx, xKey, trackY + trackH / 2, 5, 8, 4, "#fbbf24", "#b45309");
+          // Golden star in track center
+          this.drawStar(ctx, xKey, trackY + trackH / 2, 5, 9, 4.5, "#fbbf24", "#92400e");
+
+          // Top diamond pin
+          ctx.fillStyle = "#fbbf24";
+          ctx.strokeStyle = "#78350f";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(xKey, trackY);
+          ctx.lineTo(xKey + 5, trackY + 5);
+          ctx.lineTo(xKey, trackY + 10);
+          ctx.lineTo(xKey - 5, trackY + 5);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+
+          // Label badge
+          ctx.fillStyle = "#fbbf24";
+          ctx.font = "bold 10px 'Plus Jakarta Sans', sans-serif";
+          ctx.textAlign = "left";
+          // If S is close to K, adjust Y position so labels don't collide
+          const labelY = (hasS && Math.abs(xKey - xStart) < 45) ? trackY + 25 : trackY + 12;
+          ctx.fillText(`${step} [K]`, xKey + 6, labelY);
+        }
+
+        // D. Draw END Line & Pin if present
+        if (hasE) {
+          ctx.strokeStyle = "#f43f5e";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(xEnd, trackY);
+          ctx.lineTo(xEnd, trackY + trackH);
+          ctx.stroke();
+
+          // End top pin
+          ctx.fillStyle = "#f43f5e";
+          ctx.beginPath();
+          ctx.moveTo(xEnd, trackY);
+          ctx.lineTo(xEnd + 4, trackY + 5);
+          ctx.lineTo(xEnd, trackY + 10);
+          ctx.lineTo(xEnd - 4, trackY + 5);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.fillStyle = "#f43f5e";
+          ctx.font = "bold 10px 'Plus Jakarta Sans', sans-serif";
+          ctx.textAlign = "left";
+          const labelEY = (hasK && Math.abs(xEnd - xKey) < 45) ? trackY + 25 : trackY + 12;
+          ctx.fillText(`${step} [E]`, xEnd + 5, labelEY);
         }
 
         ctx.restore();
+        continue;
       }
+
+      // =========================================================================
+      // CASE 2: FULL INTERVAL (s < e)
+      // =========================================================================
+      const x1 = this.timeToX(s);
+      const x2 = this.timeToX(e);
+      const blockW = Math.max(4, x2 - x1);
+
+      // Validation checks
+      const isTimingValid = e > s && k !== null && !isNaN(k) && k > s && k < e;
+
+      ctx.save();
+
+      // 1. Block Background
+      if (!isTimingValid) {
+        // Warning red background for invalid step
+        ctx.fillStyle = "rgba(239, 68, 68, 0.25)";
+      } else {
+        // Color block with gradient
+        const grad = ctx.createLinearGradient(x1, trackY, x1, trackY + trackH);
+        grad.addColorStop(0, this.hexToRgba(baseColor, 0.85));
+        grad.addColorStop(1, this.hexToRgba(baseColor, 0.65));
+        ctx.fillStyle = grad;
+      }
+      this.drawRoundedRect(ctx, x1, trackY, blockW, trackH, 4, true, false);
+
+      // 2. Block Border
+      if (!isTimingValid) {
+        // Red warning border with dashed lines
+        ctx.strokeStyle = "#ef4444";
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 2]);
+        this.drawRoundedRect(ctx, x1, trackY, blockW, trackH, 4, false, true);
+      } else if (isCurrentStep) {
+        // Active step highlight: thick white outline + outer glow
+        ctx.shadowColor = baseColor;
+        ctx.shadowBlur = 10;
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2;
+        this.drawRoundedRect(ctx, x1, trackY, blockW, trackH, 4, false, true);
+      } else {
+        // Normal step border
+        ctx.strokeStyle = this.hexToRgba(baseColor, 0.9);
+        ctx.lineWidth = 1;
+        this.drawRoundedRect(ctx, x1, trackY, blockW, trackH, 4, false, true);
+      }
+
+      // 3. Step Label & Badges
+      ctx.shadowBlur = 0; // reset glow
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 11px 'Plus Jakarta Sans', sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+
+      let labelText = step;
+      if (!isTimingValid) {
+        labelText = `⚠️ ${step}`;
+      }
+
+      if (blockW > 28) {
+        ctx.fillText(labelText, x1 + 6, trackY + 6);
+      }
+
+      // Duration text inside block if enough space
+      if (blockW > 70 && e > s) {
+        ctx.fillStyle = "rgba(255, 255, 255, 0.75)";
+        ctx.font = "9px 'JetBrains Mono', monospace";
+        ctx.fillText(`${(e - s).toFixed(2)}s`, x1 + 6, trackY + 22);
+      }
+
+      // 4. Draw Start & End Edge Markers
+      ctx.fillStyle = "#10b981"; // Green start marker
+      ctx.fillRect(x1, trackY, 2.5, trackH);
+
+      ctx.fillStyle = "#f43f5e"; // Rose end marker
+      ctx.fillRect(x2 - 2.5, trackY, 2.5, trackH);
+
+      // 5. Draw Golden Keyframe Star Indicator at key_sec
+      if (k !== null && !isNaN(k)) {
+        const xKey = this.timeToX(k);
+
+        // Vertical key line
+        ctx.strokeStyle = "#fbbf24";
+        ctx.lineWidth = 2;
+        ctx.setLineDash([3, 2]);
+        ctx.beginPath();
+        ctx.moveTo(xKey, trackY);
+        ctx.lineTo(xKey, trackY + trackH);
+        ctx.stroke();
+        ctx.setLineDash([]); // clear dash
+
+        // Golden Star
+        this.drawStar(ctx, xKey, trackY + trackH / 2, 5, 9, 4.5, "#fbbf24", "#92400e");
+
+        // Top diamond pin at xKey
+        ctx.fillStyle = "#fbbf24";
+        ctx.strokeStyle = "#78350f";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(xKey, trackY);
+        ctx.lineTo(xKey + 4, trackY + 5);
+        ctx.lineTo(xKey, trackY + 10);
+        ctx.lineTo(xKey - 4, trackY + 5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Small "K" label if block width allows
+        if (blockW > 50) {
+          ctx.fillStyle = "#fbbf24";
+          ctx.font = "bold 9px 'Plus Jakarta Sans', sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillText("K", xKey, trackY + 14);
+        }
+      }
+
+      ctx.restore();
     }
   }
 

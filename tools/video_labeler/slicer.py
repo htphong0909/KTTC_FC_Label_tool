@@ -1,6 +1,8 @@
+import math
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 import cv2
@@ -37,15 +39,32 @@ def normalize_label(label: str) -> str:
 
 def validate_events(events: List[Dict], duration_sec: float) -> List[str]:
     errors: List[str] = []
+    if not isinstance(events, list):
+        return ["Danh sách sự kiện không hợp lệ."]
+
     for idx, ev in enumerate(events):
+        if not isinstance(ev, dict):
+            errors.append(f"Sự kiện #{idx+1}: dữ liệu sự kiện không hợp lệ (phải là object)")
+            continue
         lbl = ev.get("label", "Unknown")
-        s = ev.get("start_sec")
-        e = ev.get("end_sec")
-        k = ev.get("key_sec")
-        
-        if s is None or e is None:
+        raw_s = ev.get("start_sec")
+        raw_e = ev.get("end_sec")
+        raw_k = ev.get("key_sec")
+
+        if raw_s is None or raw_e is None:
             errors.append(f"Sự kiện #{idx+1} ({lbl}): thiếu mốc start_sec hoặc end_sec")
             continue
+        try:
+            if isinstance(raw_s, bool) or isinstance(raw_e, bool):
+                raise ValueError("Boolean timestamp")
+            s = float(raw_s)
+            e = float(raw_e)
+            if not math.isfinite(s) or not math.isfinite(e):
+                raise ValueError("Non-finite timestamp")
+        except (ValueError, TypeError):
+            errors.append(f"Sự kiện #{idx+1} ({lbl}): start_sec hoặc end_sec không phải số hợp lệ")
+            continue
+
         if s < 0.0:
             errors.append(f"Sự kiện #{idx+1} ({lbl}): start_sec ({s}) nhỏ hơn 0")
         if e > duration_sec + 0.1:
@@ -53,10 +72,20 @@ def validate_events(events: List[Dict], duration_sec: float) -> List[str]:
         if s >= e:
             errors.append(f"Sự kiện #{idx+1} ({lbl}): start_sec ({s}) >= end_sec ({e})")
         elif lbl != "B0":
-            if k is None:
+            if raw_k is None:
                 errors.append(f"Sự kiện #{idx+1} ({lbl}): thiếu mốc then chốt key_sec")
-            elif k <= s or k >= e:
-                errors.append(f"Sự kiện #{idx+1} ({lbl}): key_sec ({k}) phải nằm trong khoảng ({s}, {e}) (không được trùng start hoặc end)")
+            else:
+                try:
+                    if isinstance(raw_k, bool):
+                        raise ValueError("Boolean key_sec")
+                    k = float(raw_k)
+                    if not math.isfinite(k):
+                        raise ValueError("Non-finite key_sec")
+                except (ValueError, TypeError):
+                    errors.append(f"Sự kiện #{idx+1} ({lbl}): key_sec ({raw_k}) không phải số hợp lệ")
+                    continue
+                if k <= s or k >= e:
+                    errors.append(f"Sự kiện #{idx+1} ({lbl}): key_sec ({k}) phải nằm trong khoảng ({s}, {e}) (không được trùng start hoặc end)")
     return errors
 
 
@@ -128,8 +157,33 @@ def generate_annotation_json(
 
 
 def get_ffmpeg_path() -> str:
+    # 1. Environment variable
+    env_ffmpeg = os.getenv("IMAGEIO_FFMPEG_EXE")
+    if env_ffmpeg and Path(env_ffmpeg).exists():
+        return env_ffmpeg
+
+    # 2. imageio_ffmpeg
     if _IMAGEIO_FFMPEG and Path(_IMAGEIO_FFMPEG).exists():
         return _IMAGEIO_FFMPEG
+
+    # 3. Look in sys._MEIPASS or executable directory (PyInstaller bundle)
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        meipass = Path(getattr(sys, "_MEIPASS", ""))
+        candidates = [
+            meipass / "ffmpeg.exe",
+            meipass / "data" / "ffmpeg.exe",
+            exe_dir / "data" / "ffmpeg.exe",
+            exe_dir / "ffmpeg.exe",
+        ]
+        for cand in candidates:
+            try:
+                if cand.exists():
+                    return str(cand)
+            except Exception:
+                pass
+
+    # 4. System ffmpeg
     system_ffmpeg = shutil.which("ffmpeg")
     if system_ffmpeg:
         return system_ffmpeg

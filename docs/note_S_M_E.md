@@ -4,9 +4,9 @@
 -E: khoảng khắc 2 phần của FC tách rời nhau ra.
 
 ## B2:
--S: khoảng khắc KTV dùng kiềm cắt cắt tách đôi đầu lõi và treo.
+-S: khoảng khắc KTV cầm kiềm cắt chuẩn bị cắt.
 -Key frame: khoảng khắc KTV đang kéo tách đôi lõi và dây treo.
--E: KTV bấm cắt dây treo.
+-E: khoảng khắc dây treo bị cắt lìa.
 
 ## B3:
 -S: khoảng khắc đuôi FC sắp chạm vào dây.

@@ -1,13 +1,27 @@
 import os
+import sys
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent.parent.parent
-DEFAULT_VIDEO_DIR = BASE_DIR / "VIDEO_TRAIN"
-ANNOTATION_DIR = BASE_DIR / "outputs" / "annotations"
+if getattr(sys, "frozen", False):
+    BASE_DIR = Path(sys.executable).resolve().parent
+else:
+    BASE_DIR = Path(__file__).resolve().parent.parent.parent
+
+if (BASE_DIR / "VIDEO").exists() or getattr(sys, "frozen", False):
+    DEFAULT_VIDEO_DIR = BASE_DIR / "VIDEO"
+elif (BASE_DIR / "VIDEO_TRAIN").exists():
+    DEFAULT_VIDEO_DIR = BASE_DIR / "VIDEO_TRAIN"
+else:
+    DEFAULT_VIDEO_DIR = BASE_DIR / "VIDEO"
+
+ANNOTATION_DIR = BASE_DIR / "KET_QUA"
 CUT_CLIPS_DIR = BASE_DIR / "outputs" / "cut_clips"
+REMOTE_CONFIG_PATH = BASE_DIR / "remote_config.json"
+REMOTE_QUEUE_DIR = DEFAULT_VIDEO_DIR / "remote_queue"
+REMOTE_MANIFEST_PATH = REMOTE_QUEUE_DIR / "remote_manifest.json"
+DEFAULT_REMOTE_TIMEOUT_SEC = 30
 DEFAULT_PORT = 5055
 ALLOWED_VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
 
 ANNOTATION_DIR.mkdir(parents=True, exist_ok=True)
-CUT_CLIPS_DIR.mkdir(parents=True, exist_ok=True)
 DEFAULT_VIDEO_DIR.mkdir(parents=True, exist_ok=True)
