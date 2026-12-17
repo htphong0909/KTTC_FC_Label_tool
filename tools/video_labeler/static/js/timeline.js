@@ -121,10 +121,10 @@ class TimelineController {
 
     const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
     this.canvas.width = Math.round(totalWidth * dpr);
-    this.canvas.height = Math.round(104 * dpr);
+    this.canvas.height = Math.round(116 * dpr);
 
     this.canvas.style.width = `${totalWidth}px`;
-    this.canvas.style.height = "104px";
+    this.canvas.style.height = "116px";
 
     this.ctx.setTransform(1, 0, 0, 1, 0, 0); // reset transform
     this.ctx.scale(dpr, dpr);
@@ -292,7 +292,7 @@ class TimelineController {
   render() {
     const ctx = this.ctx;
     const width = this.getVirtualWidth();
-    const height = 104;
+    const height = 116;
 
     if (!ctx) return;
 
@@ -300,7 +300,7 @@ class TimelineController {
     ctx.clearRect(0, 0, width, height);
 
     // 1. Draw Background
-    ctx.fillStyle = "#060911";
+    ctx.fillStyle = "#0c0f14";
     ctx.fillRect(0, 0, width, height);
 
     // 2. Draw Time Ruler (y: 0 -> 24)
@@ -337,11 +337,11 @@ class TimelineController {
     const rulerHeight = 24;
 
     // Ruler background
-    ctx.fillStyle = "#0d1322";
+    ctx.fillStyle = "#131720";
     ctx.fillRect(0, 0, width, rulerHeight);
 
     // Ruler bottom border
-    ctx.strokeStyle = "#1e293b";
+    ctx.strokeStyle = "#262f40";
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(0, rulerHeight);
@@ -389,8 +389,8 @@ class TimelineController {
 
     // Draw major ticks & labels
     ctx.strokeStyle = "#64748b";
-    ctx.fillStyle = "#94a3b8";
-    ctx.font = "9px 'JetBrains Mono', monospace";
+    ctx.fillStyle = "#cbd5e1";
+    ctx.font = "11px 'JetBrains Mono', monospace";
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
 
@@ -442,7 +442,7 @@ class TimelineController {
       ctx.fill();
 
       ctx.fillStyle = "#10b981";
-      ctx.font = "bold 8px 'Plus Jakarta Sans', sans-serif";
+      ctx.font = "bold 9px 'Be Vietnam Pro', sans-serif";
       ctx.textAlign = "center";
       ctx.fillText("S", x, rulerHeight - 9);
     }
@@ -463,7 +463,7 @@ class TimelineController {
       ctx.stroke();
 
       ctx.fillStyle = "#fbbf24";
-      ctx.font = "bold 8px 'Plus Jakarta Sans', sans-serif";
+      ctx.font = "bold 9px 'Be Vietnam Pro', sans-serif";
       ctx.textAlign = "center";
       ctx.fillText("K", x, rulerHeight - 9);
     }
@@ -480,7 +480,7 @@ class TimelineController {
       ctx.fill();
 
       ctx.fillStyle = "#f43f5e";
-      ctx.font = "bold 8px 'Plus Jakarta Sans', sans-serif";
+      ctx.font = "bold 9px 'Be Vietnam Pro', sans-serif";
       ctx.textAlign = "center";
       ctx.fillText("E", x, rulerHeight - 9);
     }
@@ -549,7 +549,7 @@ class TimelineController {
 
     // Render B0 gap blocks
     const trackY = 28;
-    const trackH = 68;
+    const trackH = 80;
 
     ctx.save();
     for (const gap of gaps) {
@@ -568,9 +568,9 @@ class TimelineController {
       this.drawRoundedRect(ctx, x1, trackY, w, trackH, 4, false, true);
 
       // Label B0 if width allows
-      if (w > 26) {
-        ctx.fillStyle = "#64748b";
-        ctx.font = "bold 9px 'Plus Jakarta Sans', sans-serif";
+      if (w > 28) {
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = "bold 11px 'Be Vietnam Pro', sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText("B0", x1 + w / 2, trackY + trackH / 2);
@@ -586,7 +586,7 @@ class TimelineController {
     if (!this.events) return;
 
     const trackY = 28;
-    const trackH = 68;
+    const trackH = 80;
 
     for (const [step, data] of Object.entries(this.events)) {
       if (!data) continue;
@@ -660,9 +660,9 @@ class TimelineController {
           ctx.fill();
 
           ctx.fillStyle = "#10b981";
-          ctx.font = "bold 10px 'Plus Jakarta Sans', sans-serif";
+          ctx.font = "bold 12px 'Be Vietnam Pro', sans-serif";
           ctx.textAlign = "left";
-          ctx.fillText(`${step} [S]`, xStart + 5, trackY + 12);
+          ctx.fillText(`${step} [S]`, xStart + 5, trackY + 14);
         }
 
         // C. Draw KEYFRAME Line, Star, & Badge if present (Prominently shown!)
@@ -695,10 +695,10 @@ class TimelineController {
 
           // Label badge
           ctx.fillStyle = "#fbbf24";
-          ctx.font = "bold 10px 'Plus Jakarta Sans', sans-serif";
+          ctx.font = "bold 12px 'Be Vietnam Pro', sans-serif";
           ctx.textAlign = "left";
           // If S is close to K, adjust Y position so labels don't collide
-          const labelY = (hasS && Math.abs(xKey - xStart) < 45) ? trackY + 25 : trackY + 12;
+          const labelY = (hasS && Math.abs(xKey - xStart) < 48) ? trackY + 28 : trackY + 14;
           ctx.fillText(`${step} [K]`, xKey + 6, labelY);
         }
 
@@ -722,9 +722,9 @@ class TimelineController {
           ctx.fill();
 
           ctx.fillStyle = "#f43f5e";
-          ctx.font = "bold 10px 'Plus Jakarta Sans', sans-serif";
+          ctx.font = "bold 12px 'Be Vietnam Pro', sans-serif";
           ctx.textAlign = "left";
-          const labelEY = (hasK && Math.abs(xEnd - xKey) < 45) ? trackY + 25 : trackY + 12;
+          const labelEY = (hasK && Math.abs(xEnd - xKey) < 48) ? trackY + 28 : trackY + 14;
           ctx.fillText(`${step} [E]`, xEnd + 5, labelEY);
         }
 
@@ -781,7 +781,7 @@ class TimelineController {
       // 3. Step Label & Badges
       ctx.shadowBlur = 0; // reset glow
       ctx.fillStyle = "#ffffff";
-      ctx.font = "bold 11px 'Plus Jakarta Sans', sans-serif";
+      ctx.font = "bold 13px 'Be Vietnam Pro', sans-serif";
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
 
@@ -796,9 +796,9 @@ class TimelineController {
 
       // Duration text inside block if enough space
       if (blockW > 70 && e > s) {
-        ctx.fillStyle = "rgba(255, 255, 255, 0.75)";
-        ctx.font = "9px 'JetBrains Mono', monospace";
-        ctx.fillText(`${(e - s).toFixed(2)}s`, x1 + 6, trackY + 22);
+        ctx.fillStyle = "rgba(255, 255, 255, 0.85)";
+        ctx.font = "11px 'JetBrains Mono', monospace";
+        ctx.fillText(`${(e - s).toFixed(2)}s`, x1 + 6, trackY + 24);
       }
 
       // 4. Draw Start & End Edge Markers
@@ -841,7 +841,7 @@ class TimelineController {
         // Small "K" label if block width allows
         if (blockW > 50) {
           ctx.fillStyle = "#fbbf24";
-          ctx.font = "bold 9px 'Plus Jakarta Sans', sans-serif";
+          ctx.font = "bold 11px 'Be Vietnam Pro', sans-serif";
           ctx.textAlign = "center";
           ctx.fillText("K", xKey, trackY + 14);
         }
@@ -858,7 +858,7 @@ class TimelineController {
     if (!this.duration || this.duration <= 0) return;
 
     const x = this.timeToX(this.currentTime);
-    const height = 104;
+    const height = 116;
 
     ctx.save();
 

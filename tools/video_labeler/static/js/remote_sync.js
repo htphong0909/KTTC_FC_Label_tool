@@ -271,7 +271,7 @@ class RemoteSyncController {
     if (!found) {
       this.quotaBadge.textContent = "--";
       this.quotaBadge.className =
-        "text-[10px] font-mono bg-slate-800 border border-slate-700 px-1.5 py-0.5 rounded text-slate-300";
+        "text-xs font-mono bg-[#1b212e] border border-[#262f40] px-2 py-0.5 rounded text-slate-300";
       return;
     }
     const missing = found.missingCount ?? 0;
@@ -279,8 +279,8 @@ class RemoteSyncController {
     this.quotaBadge.textContent = `Thiếu ${missing} | Đã gán ${completed}`;
     this.quotaBadge.className =
       missing === 0
-        ? "text-[10px] font-mono bg-emerald-500/20 border border-emerald-500/40 px-1.5 py-0.5 rounded text-emerald-300 font-bold"
-        : "text-[10px] font-mono bg-slate-800 border border-slate-700 px-1.5 py-0.5 rounded text-sky-300 font-bold";
+        ? "text-xs font-mono bg-emerald-500/20 border border-emerald-500/40 px-2 py-0.5 rounded text-emerald-300 font-bold"
+        : "text-xs font-mono bg-[#1b212e] border border-[#262f40] px-2 py-0.5 rounded text-sky-300 font-bold";
   }
 
   lockAppForPull() {

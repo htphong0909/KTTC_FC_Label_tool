@@ -83,6 +83,26 @@ class FrontendContractsTests(unittest.TestCase):
         self.assertIn("VIDEO/remote_queue/", gitignore)
         self.assertIn("VIDEO_TRAIN/remote_queue/", gitignore)
 
+    def test_simplified_ui_hotkeys_and_installer_contracts(self):
+        html = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
+        app_js = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+        installer = (ROOT.parent.parent / "CAI_DAT_LABELER.bat").read_text(encoding="utf-8")
+
+        # Duplicate guidance strip and duplicate right-panel box must be removed
+        self.assertNotIn("curStepQuickGuide", html)
+        self.assertNotIn("guideMomentsBox", html)
+        self.assertNotIn("QUY CHUẨN KHOẢNH KHẮC GÁN NHÃN CHO BƯỚC NÀY", html)
+
+        # Hotkey button, hotkey modal, photo lightbox, and new ergonomic hotkeys must exist
+        for token in ["btnOpenHelp", "helpModal", "photoLightboxModal", "F1"]:
+            self.assertIn(token, html)
+        for token in ["switchStepRelative", "cyclePlaybackSpeed", "openPhotoLightbox", "F1"]:
+            self.assertIn(token, app_js)
+
+        # Windows installer contracts
+        for token in [".venv", "requirements.txt", "imageio_ffmpeg", "CHAY_LABELER_DESKTOP.bat", "CreateShortcut"]:
+            self.assertIn(token, installer)
+
 
 if __name__ == "__main__":
     unittest.main()

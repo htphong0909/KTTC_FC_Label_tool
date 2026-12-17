@@ -65,7 +65,6 @@ class AppController {
    */
   initElements() {
     // Top Bar
-    this.headerVideoTitle = document.getElementById("headerVideoTitle");
     this.headerVideoMeta = document.getElementById("headerVideoMeta");
     this.saveStatusIndicator = document.getElementById("saveStatusIndicator");
     this.btnOpenHelp = document.getElementById("btnOpenHelp");
@@ -84,9 +83,6 @@ class AppController {
     this.videoPlayer = document.getElementById("videoPlayer");
     this.currentVideoTitle = document.getElementById("currentVideoTitle");
     this.videoStatusBadge = document.getElementById("videoStatusBadge");
-    this.videoResBadge = document.getElementById("videoResBadge");
-    this.fpsDisplay = document.getElementById("fpsDisplay");
-    this.overlayVideoName = document.getElementById("overlayVideoName");
     this.timeDisplay = document.getElementById("timeDisplay");
     this.frameDisplay = document.getElementById("frameDisplay");
     this.videoEmptyPrompt = document.getElementById("videoEmptyPrompt");
@@ -101,7 +97,6 @@ class AppController {
     this.btnFwd1s = document.getElementById("btnFwd1s");
     this.speedBtns = document.querySelectorAll(".speed-btn");
     this.btnMute = document.getElementById("btnMute");
-    this.volumeSlider = document.getElementById("volumeSlider");
 
     // Step Navigation Pills & Prev/Next buttons
     this.stepPills = document.querySelectorAll(".step-pill");
@@ -139,18 +134,11 @@ class AppController {
           } catch (_) {}
         }
         this.showToast(
-          this.isAutoAdvanceEnabled ? "Đã BẬT tự động chuyển bước (Auto Next)" : "Đã TẮT tự động chuyển bước (Auto Next)",
+          this.isAutoAdvanceEnabled ? "Đã BẬT tự động chuyển bước" : "Đã TẮT tự động chuyển bước",
           "⚡"
         );
       });
     }
-
-    // Center Panel Quick Guidance Strip
-    this.curStepQuickGuide = document.getElementById("curStepQuickGuide");
-    this.curStepQuickTool = document.getElementById("curStepQuickTool");
-    this.curStepGuideS = document.getElementById("curStepGuideS");
-    this.curStepGuideKey = document.getElementById("curStepGuideKey");
-    this.curStepGuideE = document.getElementById("curStepGuideE");
 
     // Timeline Controls & Canvas
     this.cursorTimeDisplay = document.getElementById("cursorTimeDisplay");
@@ -169,10 +157,6 @@ class AppController {
     // Right Panel - Dynamic Guideline Companion
     this.guideStepDuration = document.getElementById("guideStepDuration");
     this.guideStepTitle = document.getElementById("guideStepTitle");
-    this.guideSampleRange = document.getElementById("guideSampleRange");
-    this.guideMomentS = document.getElementById("guideMomentS");
-    this.guideMomentKey = document.getElementById("guideMomentKey");
-    this.guideMomentE = document.getElementById("guideMomentE");
     this.guideImgStart = document.getElementById("guideImgStart");
     this.guideCaptionStart = document.getElementById("guideCaptionStart");
     this.guideImgKey = document.getElementById("guideImgKey");
@@ -180,9 +164,13 @@ class AppController {
     this.guideImgEnd = document.getElementById("guideImgEnd");
     this.guideCaptionEnd = document.getElementById("guideCaptionEnd");
     this.guideToolName = document.getElementById("guideToolName");
-    this.guideToolDetail = document.getElementById("guideToolDetail");
     this.guideCriteria = document.getElementById("guideCriteria");
     this.guideWarning = document.getElementById("guideWarning");
+
+    // Photo Lightbox Modal
+    this.photoLightboxModal = document.getElementById("photoLightboxModal");
+    this.lightboxImg = document.getElementById("lightboxImg");
+    this.lightboxCaption = document.getElementById("lightboxCaption");
 
     // Slicing Modal
     this.sliceModal = document.getElementById("sliceModal");
@@ -318,15 +306,20 @@ class AppController {
       });
     });
 
-    // Volume & Mute
+    // Mute toggle
     this.btnMute?.addEventListener("click", () => this.toggleMute());
-    this.volumeSlider?.addEventListener("input", (e) => {
-      if (this.videoPlayer) {
-        this.videoPlayer.volume = parseFloat(e.target.value);
-        this.videoPlayer.muted = false;
-        if (this.btnMute) this.btnMute.textContent = this.videoPlayer.volume === 0 ? "🔇" : "🔊";
-      }
+
+    // Reference Photo Lightbox
+    this.guideImgStart?.addEventListener("click", () => {
+      this.openPhotoLightbox(this.guideImgStart.src, `START · ${this.guideCaptionStart?.textContent || ""}`);
     });
+    this.guideImgKey?.addEventListener("click", () => {
+      this.openPhotoLightbox(this.guideImgKey.src, `KEY · ${this.guideCaptionKey?.textContent || ""}`);
+    });
+    this.guideImgEnd?.addEventListener("click", () => {
+      this.openPhotoLightbox(this.guideImgEnd.src, `END · ${this.guideCaptionEnd?.textContent || ""}`);
+    });
+    this.photoLightboxModal?.addEventListener("click", () => this.closePhotoLightbox());
 
     // Step Navigation Pills
     this.stepPills.forEach((pill) => {
@@ -350,26 +343,29 @@ class AppController {
     this.btnSetEnd?.addEventListener("click", () => this.setMark("end"));
     this.btnClearStep?.addEventListener("click", () => this.clearActiveStep());
 
-    // Click on readout timestamp to jump directly to that point
-    this.curStepStart?.addEventListener("click", () => {
+    // Click on readout timestamp to jump directly to that point without re-triggering parent card
+    this.curStepStart?.addEventListener("click", (ev) => {
       const s = this.eventsByStep[this.activeStep]?.start_sec;
       if (s !== null && s !== undefined && !isNaN(s) && this.videoPlayer) {
+        ev.stopPropagation();
         this.videoPlayer.currentTime = s;
         this.showToast(`Nhảy tới mốc START: ${this.formatTime(s)}`, "🟢");
       }
     });
 
-    this.curStepKey?.addEventListener("click", () => {
+    this.curStepKey?.addEventListener("click", (ev) => {
       const k = this.eventsByStep[this.activeStep]?.key_sec;
       if (k !== null && k !== undefined && !isNaN(k) && this.videoPlayer) {
+        ev.stopPropagation();
         this.videoPlayer.currentTime = k;
         this.showToast(`Nhảy tới mốc KEY_TIME: ${this.formatTime(k)}`, "⭐");
       }
     });
 
-    this.curStepEnd?.addEventListener("click", () => {
+    this.curStepEnd?.addEventListener("click", (ev) => {
       const e = this.eventsByStep[this.activeStep]?.end_sec;
       if (e !== null && e !== undefined && !isNaN(e) && this.videoPlayer) {
+        ev.stopPropagation();
         this.videoPlayer.currentTime = e;
         this.showToast(`Nhảy tới mốc END: ${this.formatTime(e)}`, "🔴");
       }
@@ -586,7 +582,7 @@ class AppController {
     this.filteredVideos.forEach((video) => {
       const isActive = this.currentVideo && this.currentVideo.rel_path === video.rel_path;
       const item = document.createElement("div");
-      item.className = `video-item p-2.5 cursor-pointer flex items-center justify-between gap-2 text-xs select-none ${
+      item.className = `video-item px-3 py-2.5 cursor-pointer flex items-center justify-between gap-2 text-sm select-none ${
         isActive ? "active" : ""
       }`;
 
@@ -594,7 +590,7 @@ class AppController {
       let statusText = "Chưa gán";
       if (video.status === "annotated") {
         badgeClass = "badge-status-annotated";
-        statusText = "Đã xong";
+        statusText = "Xong";
       } else if (video.status === "in_progress") {
         badgeClass = "badge-status-in_progress";
         statusText = "Đang gán";
@@ -604,11 +600,11 @@ class AppController {
       leftCol.className = "min-w-0 flex-1 pr-1";
 
       const titleEl = document.createElement("div");
-      titleEl.className = `font-bold text-slate-200 truncate ${isActive ? "text-sky-400" : ""}`;
+      titleEl.className = `text-sm font-semibold truncate ${isActive ? "text-blue-300" : "text-slate-100"}`;
       titleEl.textContent = video.name;
 
       const metaEl = document.createElement("div");
-      metaEl.className = "text-[10px] text-slate-500 font-mono mt-0.5 flex flex-wrap items-center gap-1";
+      metaEl.className = "text-xs text-slate-400 font-mono mt-0.5 flex flex-wrap items-center gap-1.5";
       const sizeMB = (video.size_bytes / (1024 * 1024)).toFixed(1);
       const syncStatus = video.remote_meta?.sync_status;
       const isRejectedOwner = syncStatus === "rejected_owner";
@@ -616,7 +612,7 @@ class AppController {
       if (video.remote_meta) {
         metaText.textContent = isRejectedOwner
           ? `${sizeMB} MB`
-          : `${sizeMB} MB • ${syncStatus === "uploaded" ? "☁️ Đã Upload" : "⏳ Chờ Upload"}`;
+          : `${sizeMB} MB · ${syncStatus === "uploaded" ? "Đã Upload" : "Chờ Upload"}`;
       } else {
         metaText.textContent = `${sizeMB} MB`;
       }
@@ -624,7 +620,7 @@ class AppController {
 
       if (isRejectedOwner) {
         const ownerBadge = document.createElement("span");
-        ownerBadge.className = "px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 font-sans font-bold text-[9px]";
+        ownerBadge.className = "px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 font-sans font-semibold text-[11px]";
         ownerBadge.textContent = "⚠️ Đã chuyển/Thu hồi";
         ownerBadge.title = video.remote_meta.owner_error || "Video không còn thuộc người gán này";
         metaEl.appendChild(ownerBadge);
@@ -635,7 +631,7 @@ class AppController {
         : "";
       if (categoryName) {
         const catBadge = document.createElement("span");
-        catBadge.className = "px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 font-sans font-semibold text-[9px] truncate max-w-[140px]";
+        catBadge.className = "px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 font-sans font-medium text-[11px] truncate max-w-[140px]";
         catBadge.textContent = categoryName;
         catBadge.title = categoryName;
         metaEl.appendChild(catBadge);
@@ -645,10 +641,10 @@ class AppController {
       leftCol.appendChild(metaEl);
 
       const rightCol = document.createElement("div");
-      rightCol.className = "flex items-center gap-1 shrink-0";
+      rightCol.className = "flex items-center gap-1.5 shrink-0";
 
       const statusBadge = document.createElement("span");
-      statusBadge.className = `${badgeClass} px-2 py-0.5 text-[9px] font-bold rounded-full uppercase tracking-wider`;
+      statusBadge.className = `${badgeClass} px-2 py-0.5 text-xs font-semibold rounded-full`;
       statusBadge.textContent = statusText;
       rightCol.appendChild(statusBadge);
 
@@ -657,8 +653,8 @@ class AppController {
           const cleanBtn = document.createElement("button");
           cleanBtn.type = "button";
           cleanBtn.title = "Dọn file video khỏi máy (giữ lại JSON)";
-          cleanBtn.className = "px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white text-[10px] font-bold";
-          cleanBtn.textContent = "🗑️";
+          cleanBtn.className = "px-2 py-1 rounded-md bg-[#1b212e] hover:bg-rose-600 text-slate-300 hover:text-white border border-[#262f40] text-xs font-semibold";
+          cleanBtn.textContent = "Dọn";
           cleanBtn.addEventListener("click", (ev) => {
             ev.stopPropagation();
             window.remoteSync.cleanupLocalClip(video);
@@ -668,8 +664,8 @@ class AppController {
           const upBtn = document.createElement("button");
           upBtn.type = "button";
           upBtn.title = "Upload nhãn lên Web";
-          upBtn.className = "px-1.5 py-0.5 rounded bg-indigo-600/80 hover:bg-indigo-500 text-white text-[10px] font-bold";
-          upBtn.textContent = "⬆️";
+          upBtn.className = "px-2 py-1 rounded-md bg-blue-600/80 hover:bg-blue-500 text-white text-xs font-semibold";
+          upBtn.textContent = "Up";
           upBtn.addEventListener("click", (ev) => {
             ev.stopPropagation();
             window.remoteSync.uploadVideo(video, false);
@@ -716,10 +712,8 @@ class AppController {
     this.currentVideo = video;
     this.currentVideoIndex = this.videos.findIndex((v) => v.rel_path === video.rel_path);
 
-    // Update Header & Center Titles
-    if (this.headerVideoTitle) this.headerVideoTitle.textContent = video.name;
+    // Update Header Title
     if (this.currentVideoTitle) this.currentVideoTitle.textContent = video.name;
-    if (this.overlayVideoName) this.overlayVideoName.textContent = video.name;
     if (this.videoEmptyPrompt) this.videoEmptyPrompt.classList.add("hidden");
 
     this.updateVideoStatusBadge(video.status);
@@ -741,11 +735,9 @@ class AppController {
       this.videoInfo = { fps: 30.0, duration_sec: 0, total_frames: 0, width: 1920, height: 1080 };
     }
 
-    // Update video specs badges
-    if (this.fpsDisplay) this.fpsDisplay.textContent = `${this.videoInfo.fps.toFixed(1)} FPS`;
-    if (this.videoResBadge) this.videoResBadge.textContent = `${this.videoInfo.width} x ${this.videoInfo.height}`;
+    // Update video specs in header
     if (this.headerVideoMeta) {
-      this.headerVideoMeta.textContent = `${this.videoInfo.width}x${this.videoInfo.height} • ${this.videoInfo.fps.toFixed(1)} FPS`;
+      this.headerVideoMeta.textContent = `${this.videoInfo.width}×${this.videoInfo.height} · ${this.videoInfo.fps.toFixed(1)} FPS`;
     }
 
     // Setup Video Player
@@ -938,7 +930,9 @@ class AppController {
     if (!this.videoPlayer) return;
     this.videoPlayer.muted = !this.videoPlayer.muted;
     if (this.btnMute) {
-      this.btnMute.textContent = this.videoPlayer.muted ? "🔇" : "🔊";
+      this.btnMute.classList.toggle("text-rose-400", this.videoPlayer.muted);
+      this.btnMute.title = this.videoPlayer.muted ? "Đã tắt tiếng (bấm để bật)" : "Bật / Tắt tiếng";
+      this.showToast(this.videoPlayer.muted ? "Đã tắt tiếng video" : "Đã bật tiếng video", "🔊", 1500);
     }
   }
 
@@ -1219,7 +1213,7 @@ class AppController {
     const data = this.eventsByStep[step];
 
     const guide = window.getGuideStep ? window.getGuideStep(step) : null;
-    const stepName = guide ? `${guide.step_num}: ${guide.name}` : step;
+    const stepName = guide ? `${guide.step_num} · ${guide.name}` : step;
 
     if (this.curStepLabel) this.curStepLabel.textContent = stepName;
 
@@ -1229,59 +1223,46 @@ class AppController {
 
     if (this.curStepStart) {
       this.curStepStart.textContent = s !== null ? this.formatTime(s) : "--:--.---";
-      if (s !== null) {
-        this.curStepStart.className = "text-emerald-400 font-bold bg-emerald-950/60 px-1.5 py-0.5 rounded border border-emerald-500/40 cursor-pointer hover:underline transition-all";
-        this.curStepStart.title = `Nhảy tới mốc START (${this.formatTime(s)})`;
-      } else {
-        this.curStepStart.className = "text-slate-400 font-bold";
-        this.curStepStart.title = "";
-      }
+      this.curStepStart.className = s !== null
+        ? "text-[15px] font-mono font-bold text-emerald-300 tabular-nums cursor-pointer hover:underline"
+        : "text-[15px] font-mono font-bold text-slate-300 tabular-nums";
+      this.curStepStart.title = s !== null ? `Nhảy tới mốc START (${this.formatTime(s)})` : "";
     }
 
     if (this.curStepKey) {
       this.curStepKey.textContent = k !== null ? this.formatTime(k) : "--:--.---";
-      if (k !== null) {
-        this.curStepKey.className = "text-amber-300 font-bold bg-amber-950/60 px-1.5 py-0.5 rounded border border-amber-500/40 cursor-pointer hover:underline transition-all";
-        this.curStepKey.title = `Nhảy tới mốc KEY_TIME ⭐ (${this.formatTime(k)})`;
-      } else {
-        this.curStepKey.className = "text-slate-400 font-bold";
-        this.curStepKey.title = "";
-      }
+      this.curStepKey.className = k !== null
+        ? "text-[15px] font-mono font-bold text-amber-300 tabular-nums cursor-pointer hover:underline"
+        : "text-[15px] font-mono font-bold text-slate-300 tabular-nums";
+      this.curStepKey.title = k !== null ? `Nhảy tới mốc KEY_TIME (${this.formatTime(k)})` : "";
     }
 
     if (this.curStepEnd) {
       this.curStepEnd.textContent = e !== null ? this.formatTime(e) : "--:--.---";
-      if (e !== null) {
-        this.curStepEnd.className = "text-rose-400 font-bold bg-rose-950/60 px-1.5 py-0.5 rounded border border-rose-500/40 cursor-pointer hover:underline transition-all";
-        this.curStepEnd.title = `Nhảy tới mốc END (${this.formatTime(e)})`;
-      } else {
-        this.curStepEnd.className = "text-slate-400 font-bold";
-        this.curStepEnd.title = "";
-      }
+      this.curStepEnd.className = e !== null
+        ? "text-[15px] font-mono font-bold text-rose-300 tabular-nums cursor-pointer hover:underline"
+        : "text-[15px] font-mono font-bold text-slate-300 tabular-nums";
+      this.curStepEnd.title = e !== null ? `Nhảy tới mốc END (${this.formatTime(e)})` : "";
     }
 
-    // Toggle active ring highlight on action buttons & show flow readiness (S -> K -> E)
     if (this.btnSetStart) {
-      this.btnSetStart.classList.toggle("ring-2", s !== null);
-      this.btnSetStart.classList.toggle("ring-emerald-400", s !== null);
+      this.btnSetStart.classList.toggle("is-set", s !== null);
     }
     if (this.btnSetKey) {
-      this.btnSetKey.classList.toggle("ring-2", k !== null);
-      this.btnSetKey.classList.toggle("ring-amber-400", k !== null);
-      this.btnSetKey.classList.toggle("opacity-50", s === null);
+      this.btnSetKey.classList.toggle("is-set", k !== null);
+      this.btnSetKey.classList.toggle("opacity-60", s === null);
       this.btnSetKey.title = s === null ? "Cần đặt mốc START (S) trước (Luồng: S ➔ K ➔ E)" : "Đặt KEY_TIME (Phím K)";
     }
     if (this.btnSetEnd) {
-      this.btnSetEnd.classList.toggle("ring-2", e !== null);
-      this.btnSetEnd.classList.toggle("ring-rose-400", e !== null);
+      this.btnSetEnd.classList.toggle("is-set", e !== null);
       const canSetE = s !== null && k !== null;
-      this.btnSetEnd.classList.toggle("opacity-50", !canSetE);
+      this.btnSetEnd.classList.toggle("opacity-60", !canSetE);
       this.btnSetEnd.title = !canSetE ? "Cần đặt mốc START (S) và KEY_TIME (K) trước (Luồng: S ➔ K ➔ E)" : "Đặt END (Phím E)";
     }
 
     let durText = "-- s";
     if (s !== null && e !== null && e > s) {
-      durText = `${(e - s).toFixed(3)} s`;
+      durText = `${(e - s).toFixed(2)} s`;
     }
     if (this.curStepDuration) this.curStepDuration.textContent = durText;
 
@@ -1336,34 +1317,18 @@ class AppController {
   }
 
   /**
-   * Update Dynamic Guideline Companion (Right Panel) & Center Quick Guide Strip
+   * Update Dynamic Guideline Companion (Right Panel) & Button Subtext Cues
    */
   updateGuidePanel(stepId) {
     const guide = window.getGuideStep ? window.getGuideStep(stepId) : null;
     if (!guide) return;
 
-    if (this.guideStepDuration) this.guideStepDuration.textContent = guide.duration || "";
-    if (this.guideStepTitle) this.guideStepTitle.textContent = `${guide.step_num}: ${guide.name}`;
-    if (this.guideSampleRange) this.guideSampleRange.textContent = guide.sample_range || "";
-
-    // 1. Right Panel 3 Moments Specification
-    if (guide.moments) {
-      if (this.guideMomentS) this.guideMomentS.textContent = guide.moments.S || "";
-      if (this.guideMomentKey) this.guideMomentKey.textContent = guide.moments.Key || "";
-      if (this.guideMomentE) this.guideMomentE.textContent = guide.moments.E || "";
+    if (this.guideStepDuration) {
+      this.guideStepDuration.textContent = (guide.duration || "").replace(/^⏱️\s*/, "");
     }
+    if (this.guideStepTitle) this.guideStepTitle.textContent = `${guide.step_num} · ${guide.name}`;
 
-    // 2. Center Panel Quick Guidance Strip
-    if (this.curStepQuickTool) {
-      this.curStepQuickTool.textContent = guide.tool_name ? `🔧 ${guide.tool_name}` : "🔧 Thao tác";
-    }
-    if (guide.moments) {
-      if (this.curStepGuideS) this.curStepGuideS.textContent = guide.moments.S || "";
-      if (this.curStepGuideKey) this.curStepGuideKey.textContent = guide.moments.Key || "";
-      if (this.curStepGuideE) this.curStepGuideE.textContent = guide.moments.E || "";
-    }
-
-    // 3. Action Buttons Subtext Hints (Cleaned & concise)
+    // 1. Action Buttons Subtext Hints (concise 1-line cue)
     if (guide.moments) {
       const getShortHint = (txt) => {
         if (!txt) return "";
@@ -1373,45 +1338,36 @@ class AppController {
       };
 
       if (this.btnSetStartSub) {
-        const hint = getShortHint(guide.moments.S);
-        this.btnSetStartSub.innerHTML = `${hint} <kbd class="kbd-badge ml-1 text-emerald-950 bg-emerald-200 border-emerald-400">S</kbd>`;
+        this.btnSetStartSub.textContent = getShortHint(guide.moments.S);
       }
       if (this.btnSetKeySub) {
-        const hint = getShortHint(guide.moments.Key);
-        this.btnSetKeySub.innerHTML = `${hint} <kbd class="kbd-badge ml-1 text-amber-950 bg-amber-200 border-amber-400">K</kbd>`;
+        this.btnSetKeySub.textContent = getShortHint(guide.moments.Key);
       }
       if (this.btnSetEndSub) {
-        const hint = getShortHint(guide.moments.E);
-        this.btnSetEndSub.innerHTML = `${hint} <kbd class="kbd-badge ml-1 text-rose-950 bg-rose-200 border-rose-400">E</kbd>`;
+        this.btnSetEndSub.textContent = getShortHint(guide.moments.E);
       }
     }
 
-    // 4. Update Reference Images & Captions
+    // 2. Update Reference Images & Unified Captions
     if (guide.images) {
       if (this.guideImgStart && guide.images.start) {
         this.guideImgStart.src = guide.images.start.url;
       }
-      if (this.guideCaptionStart && guide.images.start) {
-        this.guideCaptionStart.textContent = guide.images.start.desc;
-      }
-
       if (this.guideImgKey && guide.images.key) {
         this.guideImgKey.src = guide.images.key.url;
       }
-      if (this.guideCaptionKey && guide.images.key) {
-        this.guideCaptionKey.textContent = guide.images.key.desc;
-      }
-
       if (this.guideImgEnd && guide.images.end) {
         this.guideImgEnd.src = guide.images.end.url;
       }
-      if (this.guideCaptionEnd && guide.images.end) {
-        this.guideCaptionEnd.textContent = guide.images.end.desc;
-      }
+    }
+
+    if (guide.moments) {
+      if (this.guideCaptionStart) this.guideCaptionStart.textContent = guide.moments.S || "";
+      if (this.guideCaptionKey) this.guideCaptionKey.textContent = guide.moments.Key || "";
+      if (this.guideCaptionEnd) this.guideCaptionEnd.textContent = guide.moments.E || "";
     }
 
     if (this.guideToolName) this.guideToolName.textContent = guide.tool_name || "";
-    if (this.guideToolDetail) this.guideToolDetail.textContent = guide.tool_detail || "";
     if (this.guideCriteria) this.guideCriteria.textContent = guide.criteria || "";
     if (this.guideWarning) this.guideWarning.textContent = guide.warning || "";
   }
@@ -1575,15 +1531,15 @@ class AppController {
   }
 
   /**
-   * Update video status badge in center panel
+   * Update video status badge in header
    */
   updateVideoStatusBadge(status) {
     if (!this.videoStatusBadge) return;
-    this.videoStatusBadge.className = "px-2 py-0.5 text-[10px] font-bold rounded-full uppercase tracking-wider shrink-0";
+    this.videoStatusBadge.className = "px-2.5 py-0.5 text-xs font-semibold rounded-full shrink-0";
 
     if (status === "annotated") {
       this.videoStatusBadge.classList.add("badge-status-annotated");
-      this.videoStatusBadge.textContent = "Đã xong";
+      this.videoStatusBadge.textContent = "Xong";
     } else if (status === "in_progress") {
       this.videoStatusBadge.classList.add("badge-status-in_progress");
       this.videoStatusBadge.textContent = "Đang gán";
@@ -1748,7 +1704,7 @@ class AppController {
   }
 
   /**
-   * Help Modal Controls
+   * Help & Photo Lightbox Modal Controls
    */
   openHelpModal() {
     this.helpModal?.classList.remove("hidden");
@@ -1756,6 +1712,38 @@ class AppController {
 
   closeHelpModal() {
     this.helpModal?.classList.add("hidden");
+  }
+
+  openPhotoLightbox(src, caption = "") {
+    if (!this.photoLightboxModal || !this.lightboxImg || !src) return;
+    this.lightboxImg.src = src;
+    if (this.lightboxCaption) this.lightboxCaption.textContent = caption;
+    this.photoLightboxModal.classList.remove("hidden");
+  }
+
+  closePhotoLightbox() {
+    this.photoLightboxModal?.classList.add("hidden");
+  }
+
+  /**
+   * Switch active step relatively (Q / W)
+   */
+  switchStepRelative(delta = 1) {
+    this.stepRelative(delta);
+  }
+
+  /**
+   * Cycle playback speed (Z / X)
+   */
+  cyclePlaybackSpeed(delta = 1) {
+    const speeds = [0.25, 0.5, 1.0, 1.5, 2.0];
+    const current = this.videoPlayer ? Number(this.videoPlayer.playbackRate) || 1.0 : 1.0;
+    let idx = speeds.indexOf(current);
+    if (idx === -1) idx = 2;
+    const nextIdx = Math.max(0, Math.min(speeds.length - 1, idx + delta));
+    const nextSpeed = speeds[nextIdx];
+    this.setPlaybackSpeed(nextSpeed);
+    this.showToast(`Tốc độ phát: ${nextSpeed}x`, "⏩", 1400);
   }
 
   /**
@@ -1767,8 +1755,20 @@ class AppController {
       return;
     }
 
+    // F1 -> Toggle Hotkey Modal
+    if (e.key === "F1") {
+      e.preventDefault();
+      if (this.helpModal?.classList.contains("hidden")) {
+        this.openHelpModal();
+      } else {
+        this.closeHelpModal();
+      }
+      return;
+    }
+
     // Escape -> Close Modals (works even when typing in modal inputs)
     if (e.key === "Escape") {
+      this.closePhotoLightbox();
       this.closeHelpModal();
       this.closeSliceModal();
       window.remoteSync?.closeSettings?.();
@@ -1823,7 +1823,7 @@ class AppController {
       return;
     }
 
-    // Frame-accurate navigation
+    // Frame-accurate navigation (ArrowLeft / ArrowRight & A / D)
     if (e.key === "ArrowLeft") {
       e.preventDefault();
       if (e.shiftKey) {
@@ -1844,20 +1844,64 @@ class AppController {
       return;
     }
 
+    if (!e.ctrlKey && !e.altKey && !e.metaKey) {
+      const lower = e.key.toLowerCase();
+      if (lower === "a") {
+        e.preventDefault();
+        this.stepFrame(-1);
+        return;
+      }
+      if (lower === "d") {
+        e.preventDefault();
+        this.stepFrame(1);
+        return;
+      }
+      if (lower === "j") {
+        e.preventDefault();
+        this.stepSeconds(-2.0);
+        return;
+      }
+      if (lower === "l") {
+        e.preventDefault();
+        this.stepSeconds(2.0);
+        return;
+      }
+      if (lower === "q") {
+        e.preventDefault();
+        this.switchStepRelative(-1);
+        return;
+      }
+      if (lower === "w") {
+        e.preventDefault();
+        this.switchStepRelative(1);
+        return;
+      }
+      if (lower === "z") {
+        e.preventDefault();
+        this.cyclePlaybackSpeed(-1);
+        return;
+      }
+      if (lower === "x") {
+        e.preventDefault();
+        this.cyclePlaybackSpeed(1);
+        return;
+      }
+    }
+
     // 3-Point Marking Hotkeys: S, K, E
-    if (e.key.toLowerCase() === "s" && !e.ctrlKey && !e.altKey) {
+    if (e.key.toLowerCase() === "s" && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
       this.setMark("start");
       return;
     }
 
-    if (e.key.toLowerCase() === "k" && !e.ctrlKey && !e.altKey) {
+    if (e.key.toLowerCase() === "k" && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
       this.setMark("key");
       return;
     }
 
-    if (e.key.toLowerCase() === "e" && !e.ctrlKey && !e.altKey) {
+    if (e.key.toLowerCase() === "e" && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
       this.setMark("end");
       return;
