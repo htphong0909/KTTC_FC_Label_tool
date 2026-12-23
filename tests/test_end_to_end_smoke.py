@@ -25,6 +25,7 @@ class EndToEndSmokeTests(unittest.TestCase):
             "TESTING": True,
             "ANNOTATION_DIR": str(self.root / "KET_QUA"),
             "CUT_CLIPS_DIR": str(self.root / "cuts"),
+            "PROXY_CACHE_DIR": str(self.root / "proxies"),
             "DEFAULT_VIDEO_DIR": str(self.root / "VIDEO"),
             "REMOTE_CONFIG_PATH": str(self.root / "remote_config.json"),
             "REMOTE_MANIFEST_PATH": str(self.root / "VIDEO" / "remote_queue" / "remote_manifest.json"),
@@ -134,6 +135,8 @@ class EndToEndSmokeTests(unittest.TestCase):
             "/api/remote/upload_batch",
             "/api/remote/cleanup_local",
             "/api/remote/release",
+            "/api/remote/report_broken",
+            "/api/prepare_playback",
         ]:
             resp = self.client.post(route, data=json.dumps(["not", "an", "object"]), content_type="application/json")
             self.assertEqual(resp.status_code, 400, f"Expected 400 for non-object JSON on {route}")
@@ -212,6 +215,62 @@ class EndToEndSmokeTests(unittest.TestCase):
         self.assertFalse(abs_path.exists())
         self.assertTrue(ann_path.exists())
         self.assertTrue((self.root / "VIDEO" / "remote_queue" / "nguyen_van_a").exists())
+
+    def test_report_broken_e2e_keep_skip_pull_and_cleanup_cycle(self):
+        from tools.video_labeler.video_proxy import get_proxy_path
+
+        folder = self._pull_and_wait()
+        vids = self.client.get(f"/api/videos?folder={folder}").get_json()["videos"]
+        rel_path = vids[0]["rel_path"]
+        abs_path = Path(vids[0]["abs_path"])
+
+        # Report broken without cleanup marks reported_broken and skips clip in next pull's localClipIds
+        rb1 = self.client.post(
+            "/api/remote/report_broken",
+            json={
+                "clip_id": "clip-1",
+                "annotator_id": "ann-1",
+                "video_path": rel_path,
+                "reason": "BLACK_SCREEN_CODEC",
+                "note": "HEVC den",
+                "cleanup_local": False,
+            },
+        )
+        self.assertEqual(rb1.status_code, 200)
+        self.assertTrue(rb1.get_json()["ok"])
+        self.assertFalse(rb1.get_json()["cleaned_local"])
+        self.assertTrue(abs_path.exists())
+
+        vids_after = self.client.get(f"/api/videos?folder={folder}").get_json()["videos"]
+        self.assertEqual(vids_after[0]["remote_meta"]["sync_status"], "reported_broken")
+        self.assertEqual(vids_after[0]["remote_meta"]["broken_reason"], "BLACK_SCREEN_CODEC")
+
+        # Next pull skips reported_broken clip in localClipIds
+        self.state.revoked_clips = [{"id": "clip-1", "status": "BROKEN", "brokenReason": "BLACK_SCREEN_CODEC"}]
+        self._pull_and_wait()
+        self.assertEqual(self.state.pull_payloads[-1]["localClipIds"], [])
+
+        # Report broken with cleanup removes video, cached proxy, empty category dir, and manifest entry
+        px = get_proxy_path(abs_path, self.root / "proxies")
+        px.parent.mkdir(parents=True, exist_ok=True)
+        px.write_bytes(b"CACHED_PROXY")
+        rb2 = self.client.post(
+            "/api/remote/report_broken",
+            json={
+                "clip_id": "clip-1",
+                "annotator_id": "ann-1",
+                "video_path": rel_path,
+                "reason": "CORRUPTED_FILE",
+                "cleanup_local": True,
+            },
+        )
+        self.assertEqual(rb2.status_code, 200)
+        self.assertTrue(rb2.get_json()["cleaned_local"])
+        self.assertFalse(abs_path.exists())
+        self.assertFalse(px.exists())
+        self.assertFalse(abs_path.parent.exists())
+        manifest = json.loads((self.root / "VIDEO" / "remote_queue" / "remote_manifest.json").read_text(encoding="utf-8"))
+        self.assertNotIn("clip-1", manifest["clips"])
 
 
 if __name__ == "__main__":

@@ -10,10 +10,12 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
+from urllib.parse import quote
 from flask import Flask, Response, jsonify, render_template, request, send_file
 
 from tools.video_labeler import config
 from tools.video_labeler.remote_sync import (
+    BROKEN_REASONS,
     HttpSyncError,
     RemoteSyncClient,
     get_masked_config,
@@ -26,18 +28,28 @@ from tools.video_labeler.remote_sync import (
 )
 from tools.video_labeler.slicer import (
     batch_slice_video,
+    compute_annotation_status,
     generate_annotation_json,
     get_video_info,
     validate_events,
 )
+from tools.video_labeler.video_proxy import (
+    get_proxy_path,
+    probe_video_codec,
+    remove_proxy_for_video,
+    transcode_playback_proxy,
+)
 
 slicing_jobs: Dict[str, Dict] = {}
 pull_jobs: Dict[str, Dict] = {}
-executor = ThreadPoolExecutor(max_workers=3)
+proxy_jobs: Dict[str, Dict] = {}
+_ACTIVE_PROXY_JOBS: Dict[str, str] = {}
+executor = ThreadPoolExecutor(max_workers=6)
 _CACHE_LOCK = threading.Lock()
 _JOBS_LOCK = threading.Lock()
 _MANIFEST_UPDATE_LOCK = threading.Lock()
 _VIDEO_INFO_CACHE: "OrderedDict[tuple, Dict]" = OrderedDict()
+_PROXY_PROBE_CACHE: "OrderedDict[tuple, Dict]" = OrderedDict()
 _MAX_INFO_CACHE = 200
 _MAX_JOBS_HISTORY = 50
 _STREAM_CHUNK_BYTES = 64 * 1024
@@ -71,6 +83,77 @@ def _get_cached_video_info(full_p: Path) -> Dict:
     return info
 
 
+def _get_cached_probe(full_p: Path, quality: str = "original") -> Dict:
+    """Return cached ffmpeg codec probe keyed by (resolved path, size, mtime_ns, quality)."""
+    st = full_p.stat()
+    cache_key = (str(full_p.resolve()), st.st_size, st.st_mtime_ns, quality)
+    with _CACHE_LOCK:
+        if cache_key in _PROXY_PROBE_CACHE:
+            _PROXY_PROBE_CACHE.move_to_end(cache_key)
+            return _PROXY_PROBE_CACHE[cache_key]
+
+    probe = probe_video_codec(full_p, quality=quality)
+    with _CACHE_LOCK:
+        _PROXY_PROBE_CACHE[cache_key] = probe
+        _PROXY_PROBE_CACHE.move_to_end(cache_key)
+        if len(_PROXY_PROBE_CACHE) > _MAX_INFO_CACHE:
+            _PROXY_PROBE_CACHE.popitem(last=False)
+    return probe
+
+
+def _stream_file_with_range(full_p: Path, cache_control: str = "public, max-age=86400"):
+    file_size = full_p.stat().st_size
+    range_header = request.headers.get("Range", None)
+    mime_type, _ = mimetypes.guess_type(str(full_p))
+    mime_type = mime_type or "video/mp4"
+
+    if not range_header or file_size == 0:
+        resp = send_file(full_p, mimetype=mime_type, conditional=True)
+        resp.headers["Accept-Ranges"] = "bytes"
+        resp.headers["Cache-Control"] = cache_control
+        return resp
+
+    byte1, byte2 = 0, None
+    match = re.search(r"bytes=(\d+)-(\d*)", range_header)
+    if match:
+        g = match.groups()
+        byte1 = int(g[0])
+        if g[1]:
+            byte2 = int(g[1])
+
+    if byte2 is not None and byte1 > byte2:
+        return Response(status=416)
+    if byte1 >= file_size:
+        rv = Response(status=416)
+        rv.headers.add("Content-Range", f"bytes */{file_size}")
+        return rv
+
+    if byte2 is None:
+        byte2 = min(byte1 + 2 * 1024 * 1024 - 1, file_size - 1)
+    else:
+        byte2 = min(byte2, file_size - 1)
+
+    length = byte2 - byte1 + 1
+
+    def generate_chunks():
+        remaining = length
+        with open(full_p, "rb") as f:
+            f.seek(byte1)
+            while remaining > 0:
+                chunk = f.read(min(_STREAM_CHUNK_BYTES, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    rv = Response(generate_chunks(), 206, mimetype=mime_type, direct_passthrough=True)
+    rv.headers.add("Content-Range", f"bytes {byte1}-{byte2}/{file_size}")
+    rv.headers.add("Accept-Ranges", "bytes")
+    rv.headers.add("Content-Length", str(length))
+    rv.headers.add("Cache-Control", cache_control)
+    return rv
+
+
 def get_resource_dir(folder_name: str) -> str:
     """Resolve directory path for templates/static both in dev and PyInstaller bundle."""
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
@@ -93,18 +176,45 @@ def create_app(test_config=None) -> Flask:
 
     ann_dir = Path(app.config.get("ANNOTATION_DIR", config.ANNOTATION_DIR))
     cuts_dir = Path(app.config.get("CUT_CLIPS_DIR", config.CUT_CLIPS_DIR))
+    proxy_cache_dir = Path(app.config.get("PROXY_CACHE_DIR", config.PROXY_CACHE_DIR))
+    server_mode = bool(app.config.get("SERVER_MODE", config.SERVER_MODE))
+    proxy_quality = str(app.config.get("PROXY_QUALITY", config.PROXY_QUALITY) or "original").strip().lower()
+    proxy_max_cache_bytes = int(app.config.get("PROXY_MAX_CACHE_BYTES", config.PROXY_MAX_CACHE_BYTES))
     default_video_dir = Path(app.config.get("DEFAULT_VIDEO_DIR", config.DEFAULT_VIDEO_DIR))
     remote_config_path = Path(app.config.get("REMOTE_CONFIG_PATH", config.REMOTE_CONFIG_PATH))
     remote_manifest_path = Path(app.config.get("REMOTE_MANIFEST_PATH", config.REMOTE_MANIFEST_PATH))
     remote_queue_dir = default_video_dir / "remote_queue"
     ann_dir.mkdir(parents=True, exist_ok=True)
 
+    def _capture_proxy_path(local_video: Optional[Path]) -> Optional[Path]:
+        if not local_video:
+            return None
+        try:
+            proxy_p = get_proxy_path(local_video, proxy_cache_dir, quality=proxy_quality).resolve()
+            if proxy_p.is_relative_to(proxy_cache_dir.resolve()):
+                return proxy_p
+        except OSError:
+            pass
+        return None
+
+    def _unlink_captured_proxy(proxy_p: Optional[Path]) -> None:
+        if not proxy_p:
+            return
+        try:
+            if proxy_p.resolve().is_relative_to(proxy_cache_dir.resolve()):
+                proxy_p.unlink(missing_ok=True)
+        except OSError:
+            pass
+
     def _resolve_video_path(raw_path: str) -> Optional[Path]:
         if not raw_path:
             return None
         p = Path(raw_path)
         if p.is_absolute():
-            return p.resolve()
+            resolved = p.resolve()
+            if server_mode and not resolved.is_relative_to(config.BASE_DIR.resolve()):
+                return None
+            return resolved
         base_root = config.BASE_DIR.resolve()
         resolved = (base_root / p).resolve()
         if not resolved.is_relative_to(base_root):
@@ -417,10 +527,22 @@ def create_app(test_config=None) -> Flask:
 
         return annotation_data, gate, None
 
+    @app.route("/api/health")
+    def health():
+        return jsonify({
+            "ok": True,
+            "server_mode": server_mode,
+            "proxy_quality": proxy_quality,
+        })
+
     @app.route("/")
     def index():
         try:
-            return render_template("index.html", default_folder=default_video_dir.name)
+            return render_template(
+                "index.html",
+                default_folder=default_video_dir.name,
+                server_mode=server_mode,
+            )
         except Exception:
             return "Video Labeler API Ready", 200
 
@@ -428,10 +550,12 @@ def create_app(test_config=None) -> Flask:
     def list_videos():
         folder_str = request.args.get("folder", str(default_video_dir))
         raw_folder = Path(folder_str)
+        base_root = config.BASE_DIR.resolve()
         if raw_folder.is_absolute():
             folder_path = raw_folder.resolve()
+            if server_mode and not folder_path.is_relative_to(base_root):
+                return jsonify({"error": f"Thư mục không hợp lệ: {folder_str}", "videos": []}), 403
         else:
-            base_root = config.BASE_DIR.resolve()
             folder_path = (base_root / raw_folder).resolve()
             if not folder_path.is_relative_to(base_root):
                 return jsonify({"error": f"Thư mục không hợp lệ: {folder_str}", "videos": []}), 404
@@ -465,19 +589,15 @@ def create_app(test_config=None) -> Flask:
 
                     status = "not_annotated"
                     active_count = 0
+                    confirmed = False
                     if has_ann:
                         try:
                             with open(ann_file, "r", encoding="utf-8") as f:
                                 d = json.load(f)
-                                active = [e for e in d.get("events", []) if e.get("label") != "B0"]
-                                active_count = len(active)
-                                status = (
-                                    "annotated"
-                                    if active_count >= 8
-                                    else ("in_progress" if active_count > 0 else "not_annotated")
-                                )
+                                status, active_count, confirmed = compute_annotation_status(d)
                         except Exception:
-                            status = "annotated"
+                            status = "in_progress"
+                            confirmed = False
 
                     abs_norm = str(full_p.resolve())
                     remote_meta = manifest_by_rel.get(rel_p) or manifest_by_abs.get(abs_norm)
@@ -489,6 +609,7 @@ def create_app(test_config=None) -> Flask:
                         "size_bytes": full_p.stat().st_size,
                         "status": status,
                         "active_count": active_count,
+                        "confirmed": confirmed,
                         "remote_meta": remote_meta,
                     })
 
@@ -516,57 +637,170 @@ def create_app(test_config=None) -> Flask:
         full_p = _resolve_video_path(p)
         if not full_p or not full_p.exists():
             return "File không tồn tại", 404
+        return _stream_file_with_range(full_p)
 
-        file_size = full_p.stat().st_size
-        range_header = request.headers.get("Range", None)
-        mime_type, _ = mimetypes.guess_type(str(full_p))
-        mime_type = mime_type or "video/mp4"
+    def _schedule_proxy_job(
+        full_p: Path,
+        video_path: str,
+        force: bool = False,
+        rebuild: bool = False,
+    ) -> Dict:
+        probe = _get_cached_probe(full_p, quality=proxy_quality)
+        encoded_path = quote(video_path, safe="")
+        if not force and not rebuild and not probe.get("needs_proxy"):
+            return {
+                "status": "direct",
+                "stream_url": f"/api/stream_video?path={encoded_path}",
+                "probe": probe,
+            }
 
-        if not range_header or file_size == 0:
-            resp = send_file(full_p, mimetype=mime_type, conditional=True)
-            resp.headers["Accept-Ranges"] = "bytes"
-            resp.headers["Cache-Control"] = "public, max-age=86400"
-            return resp
+        proxy_path = get_proxy_path(full_p, proxy_cache_dir, quality=proxy_quality)
+        resolved_proxy = proxy_path.resolve()
+        if not resolved_proxy.is_relative_to(proxy_cache_dir.resolve()):
+            raise ValueError("Đường dẫn proxy không hợp lệ.")
 
-        byte1, byte2 = 0, None
-        match = re.search(r"bytes=(\d+)-(\d*)", range_header)
-        if match:
-            g = match.groups()
-            byte1 = int(g[0])
-            if g[1]:
-                byte2 = int(g[1])
+        if not rebuild and resolved_proxy.is_file() and resolved_proxy.stat().st_size > 0:
+            return {
+                "status": "ready",
+                "stream_url": f"/api/stream_proxy?path={encoded_path}",
+                "probe": probe,
+            }
 
-        if byte2 is not None and byte1 > byte2:
-            return Response(status=416)
-        if byte1 >= file_size:
-            rv = Response(status=416)
-            rv.headers.add("Content-Range", f"bytes */{file_size}")
-            return rv
+        proxy_key = str(resolved_proxy)
+        stream_proxy_url = f"/api/stream_proxy?path={encoded_path}"
+        with _JOBS_LOCK:
+            existing_id = _ACTIVE_PROXY_JOBS.get(proxy_key)
+            if existing_id and proxy_jobs.get(existing_id, {}).get("status") == "running":
+                return {
+                    "status": "processing",
+                    "job_id": existing_id,
+                    "probe": probe,
+                }
+            if rebuild:
+                try:
+                    resolved_proxy.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            _trim_jobs_history(proxy_jobs)
+            job_id = str(uuid.uuid4())
+            proxy_jobs[job_id] = {
+                "status": "running",
+                "progress": 0,
+                "message": "Đang chuẩn bị chuyển mã 720p..." if proxy_quality == "720p" else "Đang chuẩn bị chuyển mã H.264...",
+                "stream_url": stream_proxy_url,
+                "error": "",
+            }
+            _ACTIVE_PROXY_JOBS[proxy_key] = job_id
 
-        if byte2 is None:
-            byte2 = min(byte1 + 2 * 1024 * 1024 - 1, file_size - 1)
-        else:
-            byte2 = min(byte2, file_size - 1)
+        try:
+            duration_sec = float(_get_cached_video_info(full_p).get("duration_sec") or 0.0)
+        except Exception:
+            duration_sec = 0.0
+        if duration_sec <= 0.0:
+            duration_sec = float(probe.get("duration_sec") or 0.0)
+        is_hdr = bool(probe.get("is_hdr"))
 
-        length = byte2 - byte1 + 1
+        def run_proxy():
+            def cb(pct: int, msg: str) -> None:
+                with _JOBS_LOCK:
+                    job = proxy_jobs.get(job_id)
+                    if job is not None:
+                        job["progress"] = max(0, min(100, int(pct)))
+                        job["message"] = msg
 
-        def generate_chunks():
-            remaining = length
-            with open(full_p, "rb") as f:
-                f.seek(byte1)
-                while remaining > 0:
-                    chunk = f.read(min(_STREAM_CHUNK_BYTES, remaining))
-                    if not chunk:
-                        break
-                    remaining -= len(chunk)
-                    yield chunk
+            try:
+                transcode_playback_proxy(
+                    full_p,
+                    resolved_proxy,
+                    is_hdr=is_hdr,
+                    duration_sec=duration_sec,
+                    progress_cb=cb,
+                    quality=proxy_quality,
+                    max_cache_bytes=proxy_max_cache_bytes,
+                )
+                if not full_p.exists():
+                    _unlink_captured_proxy(resolved_proxy)
+                    with _JOBS_LOCK:
+                        job = proxy_jobs.get(job_id)
+                        if job is not None:
+                            job["status"] = "failed"
+                            job["error"] = "File video gốc đã bị xóa."
+                            job["message"] = "File video gốc đã bị xóa."
+                        if _ACTIVE_PROXY_JOBS.get(proxy_key) == job_id:
+                            _ACTIVE_PROXY_JOBS.pop(proxy_key, None)
+                    return
+                with _JOBS_LOCK:
+                    job = proxy_jobs.get(job_id)
+                    if job is not None:
+                        job["status"] = "finished"
+                        job["progress"] = 100
+                        job["message"] = "Sẵn sàng phát"
+                        job["stream_url"] = stream_proxy_url
+                    if _ACTIVE_PROXY_JOBS.get(proxy_key) == job_id:
+                        _ACTIVE_PROXY_JOBS.pop(proxy_key, None)
+            except Exception as ex:
+                with _JOBS_LOCK:
+                    job = proxy_jobs.get(job_id)
+                    if job is not None:
+                        job["status"] = "failed"
+                        job["error"] = str(ex)
+                        job["message"] = f"Lỗi chuyển mã: {ex}"
+                    if _ACTIVE_PROXY_JOBS.get(proxy_key) == job_id:
+                        _ACTIVE_PROXY_JOBS.pop(proxy_key, None)
 
-        rv = Response(generate_chunks(), 206, mimetype=mime_type, direct_passthrough=True)
-        rv.headers.add("Content-Range", f"bytes {byte1}-{byte2}/{file_size}")
-        rv.headers.add("Accept-Ranges", "bytes")
-        rv.headers.add("Content-Length", str(length))
-        rv.headers.add("Cache-Control", "public, max-age=86400")
-        return rv
+        executor.submit(run_proxy)
+        return {
+            "status": "processing",
+            "job_id": job_id,
+            "probe": probe,
+        }
+
+    @app.route("/api/prepare_playback", methods=["POST"])
+    def prepare_playback():
+        payload = _parse_json_object()
+        if payload is None:
+            return jsonify({"error": "Payload JSON phải là object."}), 400
+        video_path = str(payload.get("video_path") or "").strip()
+        if not video_path:
+            return jsonify({"error": "Thiếu video_path."}), 400
+        force = bool(payload.get("force", False))
+        rebuild = bool(payload.get("rebuild", False))
+
+        full_p = _resolve_video_path(video_path)
+        if not full_p or not full_p.exists() or not full_p.is_file():
+            return jsonify({"error": "File video không tồn tại."}), 404
+
+        try:
+            result = _schedule_proxy_job(full_p, video_path, force=force, rebuild=rebuild)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except OSError as exc:
+            return jsonify({"error": f"Không thể truy cập file video: {exc}"}), 404
+        return jsonify(result)
+
+    @app.route("/api/prepare_playback_progress")
+    def prepare_playback_progress():
+        job_id = request.args.get("job_id")
+        snapshot = _read_job_snapshot(proxy_jobs, job_id)
+        if snapshot is None:
+            return jsonify({"status": "not_found"}), 404
+        return jsonify(snapshot)
+
+    @app.route("/api/stream_proxy")
+    def stream_proxy():
+        p = request.args.get("path")
+        if not p:
+            return "Thiếu path", 400
+        full_p = _resolve_video_path(p)
+        if not full_p or not full_p.exists() or not full_p.is_file():
+            return "File không tồn tại", 404
+        try:
+            proxy_path = get_proxy_path(full_p, proxy_cache_dir, quality=proxy_quality).resolve()
+        except OSError:
+            return "File không tồn tại", 404
+        if not proxy_path.is_relative_to(proxy_cache_dir.resolve()) or not proxy_path.is_file():
+            return "Proxy không tồn tại", 404
+        return _stream_file_with_range(proxy_path, cache_control="no-cache")
 
     @app.route("/api/annotation", methods=["GET", "POST"])
     def handle_annotation():
@@ -583,7 +817,14 @@ def create_app(test_config=None) -> Flask:
                 return jsonify({"status": "not_found", "annotation": None})
             with open(ann_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            return jsonify({"status": "ok", "annotation": data})
+            ann_status, active_count, is_confirmed = compute_annotation_status(data)
+            return jsonify({
+                "status": "ok",
+                "annotation": data,
+                "annotation_status": ann_status,
+                "active_count": active_count,
+                "confirmed": is_confirmed,
+            })
 
         payload = _parse_json_object()
         if payload is None:
@@ -613,14 +854,22 @@ def create_app(test_config=None) -> Flask:
         if errors:
             return jsonify({"status": "error", "errors": errors}), 400
 
-        data = generate_annotation_json(video_name, fps, duration_sec, events)
+        confirmed = payload.get("confirmed") is True
+        data = generate_annotation_json(video_name, fps, duration_sec, events, confirmed=confirmed)
         ann_file.parent.mkdir(parents=True, exist_ok=True)
         tmp_file = ann_file.parent / f"{ann_file.stem}.{threading.get_ident()}.json.tmp"
         with open(tmp_file, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
         tmp_file.replace(ann_file)
 
-        return jsonify({"status": "ok", "saved_path": str(ann_file)})
+        ann_status, active_count, is_confirmed = compute_annotation_status(data)
+        return jsonify({
+            "status": "ok",
+            "saved_path": str(ann_file),
+            "annotation_status": ann_status,
+            "active_count": active_count,
+            "confirmed": is_confirmed,
+        })
 
     @app.route("/api/slice", methods=["POST"])
     def trigger_slice():
@@ -696,12 +945,25 @@ def create_app(test_config=None) -> Flask:
     @app.route("/api/remote/config", methods=["GET", "POST"])
     def remote_config_route():
         if request.method == "GET":
-            return jsonify(get_masked_config(remote_config_path))
+            masked = get_masked_config(remote_config_path)
+            masked["server_mode"] = server_mode
+            masked["proxy_quality"] = proxy_quality
+            return jsonify(masked)
         payload = _parse_json_object()
         if payload is None:
             return jsonify({"error": "Payload JSON phải là object."}), 400
+        if server_mode:
+            if "server_url" in payload or ("api_key" in payload and str(payload.get("api_key") or "").strip() not in ("", "__KEEP__")):
+                return jsonify({"error": "Chế độ Server Web không cho phép thay đổi Server URL hoặc API Key từ trình duyệt."}), 403
+            masked = get_masked_config(remote_config_path)
+            masked["server_mode"] = server_mode
+            masked["proxy_quality"] = proxy_quality
+            return jsonify({"status": "ok", "config": masked})
         save_remote_config(payload, remote_config_path)
-        return jsonify({"status": "ok", "config": get_masked_config(remote_config_path)})
+        masked = get_masked_config(remote_config_path)
+        masked["server_mode"] = server_mode
+        masked["proxy_quality"] = proxy_quality
+        return jsonify({"status": "ok", "config": masked})
 
     @app.route("/api/remote/annotators")
     def remote_annotators_route():
@@ -728,7 +990,8 @@ def create_app(test_config=None) -> Flask:
         if target_dir == queue_root or not target_dir.is_relative_to(queue_root):
             return jsonify({"error": "Thư mục người gán nhãn không hợp lệ."}), 400
         target_dir.mkdir(parents=True, exist_ok=True)
-        save_remote_config({"selected_annotator_id": annotator_id}, remote_config_path)
+        if not server_mode:
+            save_remote_config({"selected_annotator_id": annotator_id}, remote_config_path)
         return jsonify({"ok": True, "folder": _to_rel_folder(target_dir), "slug": slug})
 
     @app.route("/api/remote/pull", methods=["POST"])
@@ -762,7 +1025,7 @@ def create_app(test_config=None) -> Flask:
 
         local_clip_ids: List[str] = []
         for cid, entry in manifest.get("clips", {}).items():
-            if not isinstance(entry, dict) or entry.get("sync_status") == "rejected_owner":
+            if not isinstance(entry, dict) or entry.get("sync_status") in ("rejected_owner", "reported_broken"):
                 continue
             clip_id = str(entry.get("clip_id") or cid or "").strip()
             if not clip_id:
@@ -789,20 +1052,29 @@ def create_app(test_config=None) -> Flask:
                 for rc in revoked_clips:
                     if isinstance(rc, dict):
                         rc_id = str(rc.get("id") or rc.get("clipId") or rc.get("clip_id") or "").strip()
+                        rc_status = str(rc.get("status") or "").strip().upper()
                         assigned_name = str(rc.get("assignedAnnotatorName") or "").strip()
+                        broken_reason = str(rc.get("brokenReason") or "").strip()
                     else:
                         rc_id = str(rc or "").strip()
+                        rc_status = ""
                         assigned_name = ""
+                        broken_reason = ""
                     if rc_id:
                         for _, entry in _matching_manifest_entries(
                             clips_map, rc_id, annotator_id=annotator_id
                         ):
-                            entry["sync_status"] = "rejected_owner"
-                            entry["owner_error"] = (
-                                f"Video đã thuộc người khác ({assigned_name})"
-                                if assigned_name
-                                else "Video đã bị thu hồi khỏi danh sách của bạn."
-                            )
+                            if rc_status == "BROKEN":
+                                entry["sync_status"] = "reported_broken"
+                                entry["broken_reason"] = broken_reason
+                                entry["owner_error"] = "Video đã được đánh dấu báo lỗi trên Web."
+                            else:
+                                entry["sync_status"] = "rejected_owner"
+                                entry["owner_error"] = (
+                                    f"Video đã thuộc người khác ({assigned_name})"
+                                    if assigned_name
+                                    else "Video đã bị thu hồi khỏi danh sách của bạn."
+                                )
 
             _mutate_manifest(_mark_revoked)
 
@@ -983,6 +1255,16 @@ def create_app(test_config=None) -> Flask:
 
                 _mutate_manifest(_merge_pulled)
 
+                # Pre-transcode lightweight 720p H.264 proxies in the background on server mode
+                if server_mode and proxy_quality != "original":
+                    for entry in downloaded_entries.values():
+                        try:
+                            local_p = _resolve_entry_video(entry)
+                            if local_p and local_p.is_file():
+                                _schedule_proxy_job(local_p, str(entry.get("rel_path") or local_p))
+                        except Exception:
+                            pass
+
             with _JOBS_LOCK:
                 pull_jobs[job_id]["errors"] = list(errors)
                 pull_jobs[job_id]["current_files"] = []
@@ -1034,6 +1316,7 @@ def create_app(test_config=None) -> Flask:
 
         local_video = _resolve_video_path(video_path)
         allow_cleanup = bool(cleanup_local and local_video and _is_safe_remote_queue_file(local_video))
+        proxy_to_remove = _capture_proxy_path(local_video) if allow_cleanup else None
 
         try:
             client = _build_remote_client()
@@ -1044,7 +1327,9 @@ def create_app(test_config=None) -> Flask:
                 cleanup_local=allow_cleanup,
                 local_video_path=local_video,
             )
-            if allow_cleanup:
+            actually_cleaned = bool(allow_cleanup and local_video and not local_video.exists())
+            if actually_cleaned:
+                _unlink_captured_proxy(proxy_to_remove)
                 _cleanup_empty_category_dir(local_video)
         except HttpSyncError as exc:
             if exc.status_code == 409:
@@ -1058,7 +1343,7 @@ def create_app(test_config=None) -> Flask:
             return jsonify({"error": str(exc)}), 400
 
         _update_manifest_sync_states(uploaded_targets=[(clip_id, annotator_id, video_path)])
-        return jsonify({"ok": True, "cleaned_local": allow_cleanup, "clip": res.get("clip")})
+        return jsonify({"ok": True, "cleaned_local": actually_cleaned, "clip": res.get("clip")})
 
     @app.route("/api/remote/upload_batch", methods=["POST"])
     def remote_upload_batch_route():
@@ -1112,16 +1397,19 @@ def create_app(test_config=None) -> Flask:
 
             local_video = _resolve_video_path(vpath)
             allow_cleanup = bool(cleanup_local and local_video and _is_safe_remote_queue_file(local_video))
+            proxy_to_remove = _capture_proxy_path(local_video) if allow_cleanup else None
             try:
                 client.upload_label(cid, item_annotator_id, ann_data, cleanup_local=allow_cleanup, local_video_path=local_video)
-                if allow_cleanup:
+                actually_cleaned = bool(allow_cleanup and local_video and not local_video.exists())
+                if actually_cleaned:
+                    _unlink_captured_proxy(proxy_to_remove)
                     _cleanup_empty_category_dir(local_video)
                 uploaded_targets.append((cid, item_annotator_id, vpath))
                 results.append({
                     "clip_id": cid,
                     "video_path": vpath,
                     "status": "uploaded",
-                    "cleaned_local": allow_cleanup,
+                    "cleaned_local": actually_cleaned,
                 })
             except HttpSyncError as exc:
                 if exc.status_code == 409:
@@ -1176,6 +1464,7 @@ def create_app(test_config=None) -> Flask:
         deleted = False
         if local_video and _is_safe_remote_queue_file(local_video) and local_video.exists():
             try:
+                remove_proxy_for_video(local_video, proxy_cache_dir)
                 local_video.unlink()
                 deleted = True
                 _cleanup_empty_category_dir(local_video)
@@ -1223,6 +1512,7 @@ def create_app(test_config=None) -> Flask:
         local_video = _resolve_video_path(video_path) if video_path else None
         if local_video and _is_safe_remote_queue_file(local_video) and local_video.exists():
             try:
+                remove_proxy_for_video(local_video, proxy_cache_dir)
                 local_video.unlink()
                 _cleanup_empty_category_dir(local_video)
             except OSError:
@@ -1240,6 +1530,99 @@ def create_app(test_config=None) -> Flask:
 
         _mutate_manifest(_remove_released)
         return jsonify({"ok": True, "clip": res.get("clip")})
+
+    @app.route("/api/remote/report_broken", methods=["POST"])
+    def remote_report_broken_route():
+        payload = _parse_json_object()
+        if payload is None:
+            return jsonify({"error": "Payload JSON phải là object."}), 400
+        clip_id = str(payload.get("clip_id") or "").strip()
+        annotator_id = str(payload.get("annotator_id") or "").strip()
+        video_path = str(payload.get("video_path") or "").strip()
+        reason = str(payload.get("reason") or "").strip()
+        note = str(payload.get("note") or "").strip()[:1000]
+        cleanup_local = bool(payload.get("cleanup_local", False))
+
+        if not clip_id or not annotator_id or not video_path:
+            return jsonify({"error": "Thiếu clip_id, annotator_id hoặc video_path."}), 400
+        if reason not in BROKEN_REASONS:
+            return jsonify({"error": f"Lý do báo lỗi không hợp lệ: {reason}"}), 400
+
+        local_video = _resolve_video_path(video_path)
+        allow_cleanup = bool(cleanup_local and local_video and _is_safe_remote_queue_file(local_video))
+        proxy_to_remove = _capture_proxy_path(local_video) if allow_cleanup else None
+
+        try:
+            client = _build_remote_client()
+            res = client.report_broken_clip(
+                clip_id,
+                annotator_id,
+                reason,
+                note=note,
+                cleanup_local=allow_cleanup,
+                local_video_path=local_video,
+            )
+        except HttpSyncError as exc:
+            if exc.status_code == 409:
+                err_msg = str(exc)
+                code = exc.error_code
+                if code == "CLIP_ALREADY_LABELED":
+                    return jsonify({
+                        "error": err_msg,
+                        "error_code": code,
+                        "rejected_owner": False,
+                    }), 409
+                if code == "CLIP_ALREADY_BROKEN":
+                    return jsonify({
+                        "error": err_msg,
+                        "error_code": code,
+                        "already_broken": True,
+                        "rejected_owner": False,
+                    }), 409
+                _update_manifest_sync_states(
+                    rejected_targets=[(clip_id, annotator_id, video_path, err_msg)]
+                )
+                return jsonify({
+                    "error": err_msg,
+                    "error_code": code,
+                    "rejected_owner": True,
+                }), 409
+            return jsonify({"error": str(exc)}), 400
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 400
+
+        actually_cleaned = bool(allow_cleanup and local_video and not local_video.exists())
+        if actually_cleaned:
+            _unlink_captured_proxy(proxy_to_remove)
+            _cleanup_empty_category_dir(local_video)
+
+            def _remove_broken(manifest: Dict) -> None:
+                clips_map = manifest.get("clips", {})
+                for k, _ in _matching_manifest_entries(
+                    clips_map,
+                    clip_id,
+                    annotator_id=annotator_id,
+                    video_path=video_path,
+                ):
+                    clips_map.pop(k, None)
+
+            _mutate_manifest(_remove_broken)
+        else:
+            def _mark_broken(manifest: Dict) -> None:
+                clips_map = manifest.get("clips", {})
+                for _, entry in _matching_manifest_entries(
+                    clips_map,
+                    clip_id,
+                    annotator_id=annotator_id,
+                    video_path=video_path,
+                ):
+                    entry["sync_status"] = "reported_broken"
+                    entry["broken_reason"] = reason
+                    entry["broken_note"] = note
+
+            _mutate_manifest(_mark_broken)
+
+        return jsonify({"ok": True, "cleaned_local": actually_cleaned, "clip": res.get("clip")})
 
     return app
 

@@ -36,3 +36,6 @@ remote_config.json
 VIDEO/remote_queue/
 VIDEO_TRAIN/remote_queue/
 *.part
+
+# Playback proxy cache
+outputs/playback_proxies/

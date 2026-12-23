@@ -31,10 +31,21 @@ class AppController {
     this.statusFilter = "all";
     this.searchQuery = "";
     this.isDirty = false;
+    this.isConfirmed = false;
+    this._mutationSeq = 0;
+    this._saveChain = Promise.resolve();
     this._playlistReqSeq = 0;
+    this._selectReqSeq = 0;
     this.autoSaveTimer = null;
     this.sliceJobId = null;
     this.slicePollInterval = null;
+
+    // Smart playback proxy state
+    this.playbackPollTimer = null;
+    this._playbackReqSeq = 0;
+    this._usingProxy = false;
+    this._triedForceProxy = false;
+    this._playbackErrorActive = false;
 
     // Auto-advance step state (persisted in localStorage, default: true)
     this.isAutoAdvanceEnabled = typeof localStorage !== "undefined"
@@ -86,6 +97,17 @@ class AppController {
     this.timeDisplay = document.getElementById("timeDisplay");
     this.frameDisplay = document.getElementById("frameDisplay");
     this.videoEmptyPrompt = document.getElementById("videoEmptyPrompt");
+    this.videoPlaybackOverlay = document.getElementById("videoPlaybackOverlay");
+    this.videoPlaybackSpinner = document.getElementById("videoPlaybackSpinner");
+    this.videoPlaybackErrorIcon = document.getElementById("videoPlaybackErrorIcon");
+    this.videoPlaybackTitle = document.getElementById("videoPlaybackTitle");
+    this.videoPlaybackDetail = document.getElementById("videoPlaybackDetail");
+    this.videoPlaybackProgressWrap = document.getElementById("videoPlaybackProgressWrap");
+    this.videoPlaybackProgressBar = document.getElementById("videoPlaybackProgressBar");
+    this.videoPlaybackProgressPct = document.getElementById("videoPlaybackProgressPct");
+    this.videoPlaybackActions = document.getElementById("videoPlaybackActions");
+    this.btnRetryProxy = document.getElementById("btnRetryProxy");
+    this.btnOverlayReportBroken = document.getElementById("btnOverlayReportBroken");
 
     // Player Transport Controls
     this.btnBack1s = document.getElementById("btnBack1s");
@@ -150,9 +172,13 @@ class AppController {
 
     // Bottom Action Bar
     this.btnSaveAnnotation = document.getElementById("btnSaveAnnotation");
+    this.btnReportBroken = document.getElementById("btnReportBroken");
     this.btnOpenSliceModal = document.getElementById("btnOpenSliceModal");
     this.btnPrevVideo = document.getElementById("btnPrevVideo");
     this.btnNextVideo = document.getElementById("btnNextVideo");
+    this.confirmCtrlSNote = document.getElementById("confirmCtrlSNote");
+    this.confirmCtrlSNoteDot = document.getElementById("confirmCtrlSNoteDot");
+    this.confirmCtrlSNoteText = document.getElementById("confirmCtrlSNoteText");
 
     // Right Panel - Dynamic Guideline Companion
     this.guideStepDuration = document.getElementById("guideStepDuration");
@@ -290,6 +316,37 @@ class AppController {
     this.videoPlayer?.addEventListener("pause", () => this.updatePlayPauseButton());
     this.videoPlayer?.addEventListener("ended", () => this.updatePlayPauseButton());
     this.videoPlayer?.addEventListener("seeked", () => this.handleVideoSeeked());
+    this.videoPlayer?.addEventListener("loadedmetadata", () => {
+      if (!this.currentVideo) return;
+      if (
+        (!this.videoInfo.duration_sec || this.videoInfo.duration_sec <= 0) &&
+        Number.isFinite(this.videoPlayer.duration) &&
+        this.videoPlayer.duration > 0
+      ) {
+        this.videoInfo.duration_sec = this.videoPlayer.duration;
+        this.timeline?.setDuration(this.videoPlayer.duration);
+      }
+      this.updateHUD();
+    });
+    this.videoPlayer?.addEventListener("loadeddata", () => {
+      if (this.currentVideo && !this._playbackErrorActive) this.hidePlaybackOverlay();
+    });
+    this.videoPlayer?.addEventListener("error", () => this.handleVideoError());
+
+    // Playback proxy overlay actions & Report Broken button
+    this.btnRetryProxy?.addEventListener("click", () => {
+      if (!this.currentVideo) return;
+      this._triedForceProxy = true;
+      this.prepareAndLoadVideo(this.currentVideo, { force: true, rebuild: true });
+    });
+    this.btnOverlayReportBroken?.addEventListener("click", () => {
+      if (!this.currentVideo) return;
+      window.remoteSync?.openReportBrokenModal?.(this.currentVideo, "BLACK_SCREEN_CODEC");
+    });
+    this.btnReportBroken?.addEventListener("click", () => {
+      if (!this.currentVideo) return;
+      window.remoteSync?.openReportBrokenModal?.(this.currentVideo, "CORRUPTED_FILE");
+    });
 
     // Transport buttons
     this.btnPlayPause?.addEventListener("click", () => this.togglePlayPause());
@@ -525,9 +582,15 @@ class AppController {
       this.filterAndRenderPlaylist();
       this.updateProgressStats();
 
-      // If videos found and none selected yet, select first video
+      // If videos found and none selected yet, select first active (non-broken/non-revoked) video
       if (this.videos.length > 0 && !this.currentVideo) {
-        this.selectVideo(this.videos[0]);
+        const firstSelectable = this.videos.find((v) => {
+          const syncStatus = v.remote_meta?.sync_status;
+          return syncStatus !== "reported_broken" && syncStatus !== "rejected_owner";
+        });
+        if (firstSelectable) {
+          this.selectVideo(firstSelectable);
+        }
       }
     } catch (err) {
       if (reqId !== this._playlistReqSeq) return;
@@ -608,9 +671,10 @@ class AppController {
       const sizeMB = (video.size_bytes / (1024 * 1024)).toFixed(1);
       const syncStatus = video.remote_meta?.sync_status;
       const isRejectedOwner = syncStatus === "rejected_owner";
+      const isReportedBroken = syncStatus === "reported_broken";
       const metaText = document.createElement("span");
       if (video.remote_meta) {
-        metaText.textContent = isRejectedOwner
+        metaText.textContent = (isRejectedOwner || isReportedBroken)
           ? `${sizeMB} MB`
           : `${sizeMB} MB · ${syncStatus === "uploaded" ? "Đã Upload" : "Chờ Upload"}`;
       } else {
@@ -624,6 +688,17 @@ class AppController {
         ownerBadge.textContent = "⚠️ Đã chuyển/Thu hồi";
         ownerBadge.title = video.remote_meta.owner_error || "Video không còn thuộc người gán này";
         metaEl.appendChild(ownerBadge);
+      } else if (isReportedBroken) {
+        const brokenBadge = document.createElement("span");
+        brokenBadge.className = "badge-status-broken px-1.5 py-0.5 rounded font-sans font-semibold text-[11px]";
+        brokenBadge.textContent = "⚠️ Đã báo lỗi";
+        const brokenReason = video.remote_meta.broken_reason ? String(video.remote_meta.broken_reason).trim() : "";
+        const brokenNote = video.remote_meta.broken_note ? String(video.remote_meta.broken_note).trim() : "";
+        const titleParts = [];
+        if (brokenReason) titleParts.push(brokenReason);
+        if (brokenNote) titleParts.push(brokenNote);
+        brokenBadge.title = titleParts.length > 0 ? titleParts.join(" — ") : "Video đã được báo lỗi";
+        metaEl.appendChild(brokenBadge);
       }
 
       const categoryName = video.remote_meta?.category_name
@@ -646,10 +721,15 @@ class AppController {
       const statusBadge = document.createElement("span");
       statusBadge.className = `${badgeClass} px-2 py-0.5 text-xs font-semibold rounded-full`;
       statusBadge.textContent = statusText;
+      if (video.status === "in_progress") {
+        statusBadge.title = "Đã lưu tạm — mở video và nhấn Ctrl+S để xác nhận Xong";
+      } else if (video.status === "annotated") {
+        statusBadge.title = "Đã xác nhận Xong";
+      }
       rightCol.appendChild(statusBadge);
 
       if (video.remote_meta && window.remoteSync) {
-        if (isRejectedOwner) {
+        if (isRejectedOwner || isReportedBroken) {
           const cleanBtn = document.createElement("button");
           cleanBtn.type = "button";
           cleanBtn.title = "Dọn file video khỏi máy (giữ lại JSON)";
@@ -699,6 +779,266 @@ class AppController {
   }
 
   /**
+   * Cancel any active playback proxy request/poll
+   */
+  cancelPlaybackPrepare() {
+    this._playbackReqSeq += 1;
+    if (this.playbackPollTimer) {
+      clearInterval(this.playbackPollTimer);
+      this.playbackPollTimer = null;
+    }
+  }
+
+  hidePlaybackOverlay() {
+    this._playbackErrorActive = false;
+    if (this.videoPlaybackOverlay) {
+      this.videoPlaybackOverlay.classList.add("hidden");
+      this.videoPlaybackOverlay.classList.remove("is-error");
+    }
+  }
+
+  showPlaybackProgress(title, detail = "", pct = null) {
+    this._playbackErrorActive = false;
+    if (this.videoPlaybackOverlay) {
+      this.videoPlaybackOverlay.classList.remove("hidden");
+      this.videoPlaybackOverlay.classList.remove("is-error");
+    }
+    this.videoPlaybackSpinner?.classList.remove("hidden");
+    this.videoPlaybackErrorIcon?.classList.add("hidden");
+    this.videoPlaybackActions?.classList.add("hidden");
+    if (this.videoPlaybackTitle) this.videoPlaybackTitle.textContent = title;
+    if (this.videoPlaybackDetail) this.videoPlaybackDetail.textContent = detail;
+
+    if (pct !== null && pct !== undefined && !isNaN(Number(pct))) {
+      const clamped = Math.max(0, Math.min(100, Math.round(Number(pct))));
+      this.videoPlaybackProgressWrap?.classList.remove("hidden");
+      if (this.videoPlaybackProgressBar) this.videoPlaybackProgressBar.style.width = `${clamped}%`;
+      if (this.videoPlaybackProgressPct) this.videoPlaybackProgressPct.textContent = `${clamped}%`;
+    } else {
+      this.videoPlaybackProgressWrap?.classList.add("hidden");
+    }
+  }
+
+  showPlaybackError(title, detail = "") {
+    this._playbackErrorActive = true;
+    if (this.videoPlaybackOverlay) {
+      this.videoPlaybackOverlay.classList.remove("hidden");
+      this.videoPlaybackOverlay.classList.add("is-error");
+    }
+    this.videoPlaybackSpinner?.classList.add("hidden");
+    this.videoPlaybackErrorIcon?.classList.remove("hidden");
+    this.videoPlaybackProgressWrap?.classList.add("hidden");
+    if (this.videoPlaybackTitle) this.videoPlaybackTitle.textContent = title;
+    if (this.videoPlaybackDetail) this.videoPlaybackDetail.textContent = detail;
+    this.videoPlaybackActions?.classList.remove("hidden");
+
+    if (this.btnOverlayReportBroken) {
+      const syncStatus = this.currentVideo?.remote_meta?.sync_status;
+      const canReport = Boolean(
+        this.currentVideo?.remote_meta &&
+        syncStatus !== "rejected_owner" &&
+        syncStatus !== "reported_broken"
+      );
+      this.btnOverlayReportBroken.classList.toggle("hidden", !canReport);
+    }
+  }
+
+  _setVideoStream(streamUrl, { usingProxy = false } = {}) {
+    if (!this.videoPlayer) return;
+    this._usingProxy = Boolean(usingProxy);
+    this._playbackErrorActive = false;
+    this.videoPlayer.src = streamUrl;
+    this.videoPlayer.load?.();
+    this.videoPlayer.currentTime = 0;
+  }
+
+  async prepareAndLoadVideo(video, { force = false, rebuild = false } = {}) {
+    if (!video) return;
+    this.cancelPlaybackPrepare();
+    const reqId = this._playbackReqSeq;
+    const targetRelPath = video.rel_path;
+    const directUrl = `/api/stream_video?path=${encodeURIComponent(targetRelPath)}`;
+
+    if (force || rebuild) {
+      this.showPlaybackProgress(
+        "Đang chuyển mã H.264...",
+        "Đang chuẩn bị bản phát tương thích cho trình duyệt.",
+        null
+      );
+    }
+
+    try {
+      const res = await fetch("/api/prepare_playback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          video_path: targetRelPath,
+          force: Boolean(force),
+          rebuild: Boolean(rebuild)
+        })
+      });
+      if (reqId !== this._playbackReqSeq || this.currentVideo?.rel_path !== targetRelPath) return;
+
+      if (!res.ok) {
+        if (force || rebuild) {
+          let errMsg = `HTTP ${res.status}`;
+          try {
+            const errData = await res.json();
+            if (errData?.error) errMsg = errData.error;
+          } catch (_) {}
+          this.showPlaybackError(
+            "Không thể chuyển mã video",
+            `Lỗi tạo bản phát tương thích (${errMsg}). Bạn có thể thử lại hoặc báo lỗi video.`
+          );
+          return;
+        }
+        this.hidePlaybackOverlay();
+        this._setVideoStream(directUrl, { usingProxy: false });
+        return;
+      }
+
+      const data = await res.json();
+      if (reqId !== this._playbackReqSeq || this.currentVideo?.rel_path !== targetRelPath) return;
+
+      if (data.status === "direct") {
+        this.hidePlaybackOverlay();
+        this._setVideoStream(data.stream_url || directUrl, { usingProxy: false });
+        return;
+      }
+
+      if (data.status === "ready") {
+        this.hidePlaybackOverlay();
+        this._setVideoStream(data.stream_url, { usingProxy: true });
+        return;
+      }
+
+      if (data.status === "processing" && data.job_id) {
+        const codecLabel = data.probe?.codec_name
+          ? String(data.probe.codec_name).toUpperCase()
+          : "khó tương thích";
+        const hdrSuffix = data.probe?.is_hdr ? " (HDR)" : "";
+        this.showPlaybackProgress(
+          "Đang chuyển mã H.264 để phát mượt...",
+          `Video chuẩn ${codecLabel}${hdrSuffix} — đang chuyển mã H.264 để phát mượt trên trình duyệt.`,
+          0
+        );
+        this.pollPlaybackProgress(data.job_id, targetRelPath, reqId);
+        return;
+      }
+
+      if (force || rebuild) {
+        this.showPlaybackError(
+          "Không thể phát video",
+          "Phản hồi chuyển mã không hợp lệ. Bạn có thể thử lại hoặc báo lỗi video."
+        );
+      } else {
+        this.hidePlaybackOverlay();
+        this._setVideoStream(directUrl, { usingProxy: false });
+      }
+    } catch (err) {
+      if (reqId !== this._playbackReqSeq || this.currentVideo?.rel_path !== targetRelPath) return;
+      if (force || rebuild) {
+        this.showPlaybackError(
+          "Không thể chuyển mã video",
+          `Lỗi kết nối khi chuẩn bị bản phát H.264: ${err.message || "Không rõ nguyên nhân"}.`
+        );
+      } else {
+        this.hidePlaybackOverlay();
+        this._setVideoStream(directUrl, { usingProxy: false });
+      }
+    }
+  }
+
+  pollPlaybackProgress(jobId, targetRelPath, reqId) {
+    if (this.playbackPollTimer) {
+      clearInterval(this.playbackPollTimer);
+      this.playbackPollTimer = null;
+    }
+    let pollErrors = 0;
+
+    this.playbackPollTimer = setInterval(async () => {
+      if (reqId !== this._playbackReqSeq || this.currentVideo?.rel_path !== targetRelPath) {
+        if (this.playbackPollTimer) {
+          clearInterval(this.playbackPollTimer);
+          this.playbackPollTimer = null;
+        }
+        return;
+      }
+
+      try {
+        const res = await fetch(`/api/prepare_playback_progress?job_id=${encodeURIComponent(jobId)}`);
+        if (reqId !== this._playbackReqSeq || this.currentVideo?.rel_path !== targetRelPath) return;
+
+        if (!res.ok) {
+          if (res.status === 404 || ++pollErrors >= 5) {
+            this.cancelPlaybackPrepare();
+            this.showPlaybackError(
+              "Không thể theo dõi chuyển mã",
+              `Máy chủ không trả về tiến trình chuyển mã (HTTP ${res.status}). Bạn có thể thử lại hoặc báo lỗi video.`
+            );
+          }
+          return;
+        }
+
+        pollErrors = 0;
+        const job = await res.json();
+        if (reqId !== this._playbackReqSeq || this.currentVideo?.rel_path !== targetRelPath) return;
+
+        const pct = Math.max(0, Math.min(100, Number(job.progress || 0)));
+        if (job.status === "finished") {
+          this.cancelPlaybackPrepare();
+          this.hidePlaybackOverlay();
+          this._setVideoStream(job.stream_url, { usingProxy: true });
+          return;
+        }
+
+        if (job.status === "failed") {
+          this.cancelPlaybackPrepare();
+          this.showPlaybackError(
+            "Chuyển mã video thất bại",
+            job.error || job.message || "Không thể chuyển mã sang H.264. Bạn có thể thử lại hoặc báo lỗi video."
+          );
+          return;
+        }
+
+        this.showPlaybackProgress(
+          "Đang chuyển mã H.264 để phát mượt...",
+          job.message || "Đang xử lý video bằng FFmpeg...",
+          pct
+        );
+      } catch (_) {
+        if (reqId !== this._playbackReqSeq || this.currentVideo?.rel_path !== targetRelPath) return;
+        if (++pollErrors >= 5) {
+          this.cancelPlaybackPrepare();
+          this.showPlaybackError(
+            "Mất kết nối khi chuyển mã",
+            "Không thể kết nối tới máy chủ cục bộ để theo dõi tiến trình chuyển mã."
+          );
+        }
+      }
+    }, 500);
+  }
+
+  handleVideoError() {
+    if (!this.currentVideo || !this.videoPlayer) return;
+    const rawSrc = typeof this.videoPlayer.getAttribute === "function"
+      ? this.videoPlayer.getAttribute("src")
+      : this.videoPlayer.src;
+    if (!rawSrc) return;
+
+    if (!this._usingProxy && !this._triedForceProxy) {
+      this._triedForceProxy = true;
+      this.prepareAndLoadVideo(this.currentVideo, { force: true, rebuild: false });
+      return;
+    }
+
+    const detail = this._usingProxy
+      ? "Trình duyệt không giải mã được cả bản chuyển mã H.264. Video có thể bị hỏng hoặc sai định dạng."
+      : "Trình duyệt không giải mã được video này. Bạn có thể thử chuyển mã tương thích (H.264) hoặc báo lỗi video.";
+    this.showPlaybackError("Không phát được video", detail);
+  }
+
+  /**
    * Select and load a video
    */
   async selectVideo(video) {
@@ -706,11 +1046,32 @@ class AppController {
 
     // Check if previous video had unsaved changes, save to local draft
     if (this.isDirty && this.currentVideo) {
-      this.saveLocalDraft();
+      this.saveLocalDraft(true);
     }
+
+    this._mutationSeq += 1;
+    const selectReqId = ++this._selectReqSeq;
+    this.cancelPlaybackPrepare();
+    this._usingProxy = false;
+    this._triedForceProxy = false;
+    this._playbackErrorActive = false;
 
     this.currentVideo = video;
     this.currentVideoIndex = this.videos.findIndex((v) => v.rel_path === video.rel_path);
+
+    // Immediately clear previous video source & stale HUD before awaiting metadata
+    if (this.videoPlayer) {
+      this.videoPlayer.pause?.();
+      this.videoPlayer.removeAttribute("src");
+      this.videoPlayer.load?.();
+    }
+    this.videoInfo = { fps: 30.0, duration_sec: 0, total_frames: 0, width: 0, height: 0 };
+    if (this.timeDisplay) this.timeDisplay.textContent = "00:00.000 / 00:00.000";
+    if (this.frameDisplay) this.frameDisplay.textContent = "Frame 0 / 0";
+    if (this.headerVideoMeta) this.headerVideoMeta.textContent = "Đang tải...";
+    this.timeline?.setDuration(0);
+    this.timeline?.setCurrentTime(0);
+    this.hidePlaybackOverlay();
 
     // Update Header Title
     if (this.currentVideoTitle) this.currentVideoTitle.textContent = video.name;
@@ -722,29 +1083,28 @@ class AppController {
 
     // Reset in-memory annotations
     this.resetEvents();
+    this.isDirty = false;
+    this.isConfirmed = false;
 
     // Fetch video metadata (fps, duration, resolution)
     try {
       const res = await fetch(`/api/video_info?path=${encodeURIComponent(video.rel_path)}`);
+      if (selectReqId !== this._selectReqSeq || this.currentVideo?.rel_path !== video.rel_path) return;
       if (res.ok) {
         this.videoInfo = await res.json();
+        if (selectReqId !== this._selectReqSeq || this.currentVideo?.rel_path !== video.rel_path) return;
       } else {
         this.videoInfo = { fps: 30.0, duration_sec: 0, total_frames: 0, width: 1920, height: 1080 };
       }
     } catch {
+      if (selectReqId !== this._selectReqSeq || this.currentVideo?.rel_path !== video.rel_path) return;
       this.videoInfo = { fps: 30.0, duration_sec: 0, total_frames: 0, width: 1920, height: 1080 };
     }
 
     // Update video specs in header
     if (this.headerVideoMeta) {
-      this.headerVideoMeta.textContent = `${this.videoInfo.width}×${this.videoInfo.height} · ${this.videoInfo.fps.toFixed(1)} FPS`;
-    }
-
-    // Setup Video Player
-    if (this.videoPlayer) {
-      this.videoPlayer.src = `/api/stream_video?path=${encodeURIComponent(video.rel_path)}`;
-      this.videoPlayer.load();
-      this.videoPlayer.currentTime = 0;
+      const fpsVal = Number(this.videoInfo.fps) || 30.0;
+      this.headerVideoMeta.textContent = `${this.videoInfo.width}×${this.videoInfo.height} · ${fpsVal.toFixed(1)} FPS`;
     }
 
     // Configure Timeline
@@ -753,14 +1113,20 @@ class AppController {
       this.timeline.setFps(this.videoInfo.fps);
       this.timeline.setCurrentTime(0);
     }
+    this.updateHUD(0);
+
+    // Prepare playback (direct stream or H.264 proxy)
+    this.prepareAndLoadVideo(video, { force: false });
 
     // Load Annotation (Remote JSON or Local Draft)
-    await this.loadAnnotation(video);
+    await this.loadAnnotation(video, selectReqId);
+    if (selectReqId !== this._selectReqSeq || this.currentVideo?.rel_path !== video.rel_path) return;
 
-    this.isDirty = false;
-    this.updateSaveStatus("Đã đồng bộ");
+    this.updateConfirmNote();
     this.updateStepReadout();
     this.updateStepDots();
+    this.renderPlaylist();
+    this.updateProgressStats();
   }
 
   /**
@@ -784,7 +1150,7 @@ class AppController {
   /**
    * Load Annotation from Backend API or Local Draft
    */
-  async loadAnnotation(video) {
+  async loadAnnotation(video, selectReqId = this._selectReqSeq) {
     // 1. Try local draft first
     const draftKey = `kttc_draft_${video.rel_path}`;
     const localDraft = localStorage.getItem(draftKey);
@@ -794,16 +1160,20 @@ class AppController {
     // 2. Fetch server annotation
     try {
       const res = await fetch(`/api/annotation?path=${encodeURIComponent(video.rel_path)}`);
+      if (selectReqId !== this._selectReqSeq || this.currentVideo?.rel_path !== video.rel_path) return;
       if (res.ok) {
         const data = await res.json();
+        if (selectReqId !== this._selectReqSeq || this.currentVideo?.rel_path !== video.rel_path) return;
         if (data.status === "ok" && data.annotation && Array.isArray(data.annotation.events)) {
           // Parse events
+          let countedActive = 0;
           data.annotation.events.forEach((ev) => {
             let label = ev.label;
             if (label === "B6_clean") label = "B6a";
             if (label === "B6_cut") label = "B6b";
 
             if (this.eventsByStep.hasOwnProperty(label)) {
+              countedActive += 1;
               this.eventsByStep[label] = {
                 start_sec: ev.start_sec !== undefined ? Number(ev.start_sec) : null,
                 key_sec: ev.key_sec !== undefined ? Number(ev.key_sec) : null,
@@ -812,11 +1182,43 @@ class AppController {
             }
           });
           loaded = true;
+
+          const activeCount = typeof data.active_count === "number" ? data.active_count : countedActive;
+          let serverConfirmed = false;
+          if (activeCount > 0) {
+            if (typeof data.confirmed === "boolean") {
+              serverConfirmed = data.confirmed;
+            } else if (typeof data.annotation.confirmed === "boolean") {
+              serverConfirmed = data.annotation.confirmed;
+            } else {
+              serverConfirmed = activeCount >= 8;
+            }
+          }
+          const serverStatus = data.annotation_status || (
+            activeCount === 0 ? "not_annotated" : (serverConfirmed ? "annotated" : "in_progress")
+          );
+
+          video.status = serverStatus;
+          video.active_count = activeCount;
+          video.confirmed = serverConfirmed;
+          this.isConfirmed = serverConfirmed;
+          this.isDirty = false;
+          this.updateVideoStatusBadge(serverStatus);
+
+          if (serverConfirmed) {
+            this.updateSaveStatus("Đã xác nhận Xong");
+          } else if (activeCount > 0) {
+            this.updateSaveStatus("Đã tự động lưu · Cần Ctrl+S xác nhận");
+          } else {
+            this.updateSaveStatus("Chưa gán");
+          }
         }
       }
     } catch (err) {
       console.warn("Could not fetch remote annotation:", err);
     }
+
+    if (selectReqId !== this._selectReqSeq || this.currentVideo?.rel_path !== video.rel_path) return;
 
     // 3. Fallback to local draft if remote had no annotation
     if (!loaded && localDraft) {
@@ -825,11 +1227,15 @@ class AppController {
         if (parsed.events) {
           this.eventsByStep = parsed.events;
           this.isDirty = true;
-          this.updateSaveStatus("Bản nháp cục bộ");
+          this.isConfirmed = false;
+          this.updateSaveStatus("Bản nháp cục bộ · Cần Ctrl+S xác nhận");
         }
       } catch (err) {
         console.error("Failed to parse local draft:", err);
       }
+    } else if (!loaded) {
+      this.isConfirmed = false;
+      this.updateSaveStatus("Chưa gán");
     }
 
     // Sync with timeline
@@ -847,7 +1253,8 @@ class AppController {
     const curTime = (explicitTime !== null && explicitTime !== undefined)
       ? Math.max(0, Number(explicitTime) || 0)
       : (this.videoPlayer.currentTime || 0);
-    const durTime = this.videoInfo.duration_sec || this.videoPlayer.duration || 0;
+    const durTime = Number(this.videoInfo.duration_sec) ||
+      (Number.isFinite(this.videoPlayer.duration) ? this.videoPlayer.duration : 0);
     const fps = this.videoInfo.fps || 30.0;
 
     const curFrame = Math.floor(curTime * fps);
@@ -1081,13 +1488,13 @@ class AppController {
 
     if (idx < steps.length - 1) {
       const nextStep = steps[idx + 1];
-      this.showToast(`[${currentStep}] Đã gán xong! ➔ Tự động chuyển sang ${nextStep}...`, "⚡");
+      this.showToast(`[${currentStep}] Đã gán xong & tự động lưu! ➔ Chuyển sang ${nextStep}...`, "⚡");
       this.autoAdvanceTimer = setTimeout(() => {
         this.autoAdvanceTimer = null;
         this.setActiveStep(nextStep);
       }, 450);
     } else {
-      this.showToast(`🎉 Đã hoàn thành bước cuối cùng (${currentStep})!`, "✅");
+      this.showToast(`🎉 Hoàn thành ${currentStep} & tự động lưu! Nhấn Ctrl+S để xác nhận Xong.`, "✅");
     }
   }
 
@@ -1172,20 +1579,27 @@ class AppController {
       this.showToast(`[${step}] Đã đặt END: ${this.formatTime(t)}`, "🔴");
     }
 
+    this._mutationSeq += 1;
     this.isDirty = true;
+    this.isConfirmed = false;
     this.updateSaveStatus("Chưa lưu");
     this.updateStepReadout();
     this.updateStepDots();
     this.timeline?.setEvents(this.eventsByStep, this.activeStep);
 
-    // Auto-advance to next step if enabled & step is now complete:
-    // 1) Step transitioned from incomplete to complete (e.g. 3rd mark set)
-    // 2) OR user explicitly re-marked 'end' on an already complete step
+    // Auto-save whenever a step is completed, and auto-advance if enabled
     const isNowCompleted = this.isStepCompleted(step);
-    if (this.isAutoAdvanceEnabled && isNowCompleted) {
-      if (!wasCompleted || type === "end") {
-        this.triggerAutoAdvance(step);
+    if (isNowCompleted) {
+      this.autoSaveAnnotation();
+      if (this.isAutoAdvanceEnabled) {
+        if (!wasCompleted || type === "end") {
+          this.triggerAutoAdvance(step);
+        }
+      } else {
+        this.showToast(`[${step}] Đã gán xong & tự động lưu! (Nhấn Ctrl+S để xác nhận Xong)`, "💾");
       }
+    } else {
+      this.updateConfirmNote();
     }
   }
 
@@ -1195,13 +1609,22 @@ class AppController {
   clearActiveStep() {
     const step = this.activeStep;
     if (this.eventsByStep[step]) {
+      const wasCompleted = this.isStepCompleted(step);
       this.eventsByStep[step] = null;
-      this.isDirty = true;
-      this.updateSaveStatus("Chưa lưu");
+      this._mutationSeq += 1;
       this.updateStepReadout();
       this.updateStepDots();
       this.timeline?.setEvents(this.eventsByStep, this.activeStep);
       this.showToast(`Đã xóa mốc của bước ${step}`, "🗑️");
+
+      if (wasCompleted) {
+        this.isConfirmed = false;
+        this.autoSaveAnnotation();
+      } else {
+        this.isDirty = true;
+        this.updateSaveStatus("Chưa lưu");
+        this.updateConfirmNote();
+      }
     }
   }
 
@@ -1373,17 +1796,12 @@ class AppController {
   }
 
   /**
-   * Save Annotation via POST /api/annotation
+   * Collect and validate events from in-memory map
    */
-  async saveAnnotation() {
-    if (!this.currentVideo) {
-      this.showToast("Chưa chọn video để lưu!", "⚠️");
-      return false;
-    }
-
-    // Collect events
+  collectEvents({ allowPartial = false } = {}) {
     const eventsList = [];
     const validationErrors = [];
+    let hasPartialSteps = false;
 
     for (const [step, data] of Object.entries(this.eventsByStep)) {
       if (!data) continue;
@@ -1409,19 +1827,25 @@ class AppController {
 
       // Validate completeness
       if (s === null || e === null) {
-        validationErrors.push(`Bước ${step}: Thiếu mốc START hoặc END`);
+        hasPartialSteps = true;
+        if (!allowPartial) validationErrors.push(`Bước ${step}: Thiếu mốc START hoặc END`);
         continue;
       }
       if (k === null) {
-        validationErrors.push(`Bước ${step}: Thiếu mốc then chốt KEY_TIME`);
+        hasPartialSteps = true;
+        if (!allowPartial) validationErrors.push(`Bước ${step}: Thiếu mốc then chốt KEY_TIME`);
         continue;
       }
       if (s >= e) {
-        validationErrors.push(`Bước ${step}: START (${s}s) >= END (${e}s)`);
+        hasPartialSteps = true;
+        if (!allowPartial) validationErrors.push(`Bước ${step}: START (${s}s) >= END (${e}s)`);
         continue;
       }
       if (k <= s || k >= e) {
-        validationErrors.push(`Bước ${step}: KEY_TIME (${k}s) phải nằm giữa START (${s}s) và END (${e}s)`);
+        hasPartialSteps = true;
+        if (!allowPartial) {
+          validationErrors.push(`Bước ${step}: KEY_TIME (${k}s) phải nằm giữa START (${s}s) và END (${e}s)`);
+        }
         continue;
       }
 
@@ -1433,63 +1857,134 @@ class AppController {
       });
     }
 
-    if (validationErrors.length > 0) {
+    return { eventsList, validationErrors, hasPartialSteps };
+  }
+
+  /**
+   * Serialize save requests so auto-save and manual Ctrl+S confirm never race out of order
+   */
+  _enqueueSave(taskFn) {
+    const next = this._saveChain.then(taskFn, taskFn);
+    this._saveChain = next.then(() => {}, () => {});
+    return next;
+  }
+
+  /**
+   * Auto-save completed steps without confirming video as 'annotated'
+   */
+  autoSaveAnnotation() {
+    return this.saveAnnotation({ confirm: false, isAutoSave: true });
+  }
+
+  /**
+   * Save Annotation via POST /api/annotation
+   */
+  async saveAnnotation(options = {}) {
+    const { confirm = true, isAutoSave = false } = options;
+    if (!this.currentVideo) {
+      if (!isAutoSave) {
+        this.showToast("Chưa chọn video để lưu!", "⚠️");
+      }
+      return false;
+    }
+
+    const { eventsList, validationErrors, hasPartialSteps } = this.collectEvents({ allowPartial: isAutoSave });
+    if (!isAutoSave && validationErrors.length > 0) {
       this.showToast(`Lỗi: ${validationErrors[0]}`, "❌");
       return false;
     }
 
+    const targetVideo = this.currentVideo;
+    const targetRelPath = targetVideo.rel_path;
+    const reqMutationSeq = this._mutationSeq;
     const payload = {
-      video_path: this.currentVideo.rel_path,
+      video_path: targetRelPath,
       fps: this.videoInfo.fps || 30.0,
       duration_sec: this.videoInfo.duration_sec || this.videoPlayer?.duration || 0,
-      events: eventsList
+      events: eventsList,
+      confirmed: Boolean(confirm && !isAutoSave)
     };
 
-    try {
-      const res = await fetch("/api/annotation", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
-
-      const data = await res.json();
-      if (!res.ok || data.status === "error") {
-        const errText = data.errors ? data.errors.join(", ") : "Lỗi lưu nhãn";
-        throw new Error(errText);
-      }
-
-      // Success
-      this.isDirty = false;
-      localStorage.removeItem(`kttc_draft_${this.currentVideo.rel_path}`);
-
-      const timeStr = new Date().toLocaleTimeString();
-      this.updateSaveStatus(`Đã lưu (${timeStr})`);
-      this.showToast("💾 Đã lưu nhãn JSON thành công!", "✅");
-
-      // Update video status badge in playlist
-      const activeCount = eventsList.length;
-      let newStatus = "not_annotated";
-      if (activeCount >= 8) {
-        newStatus = "annotated";
-      } else if (activeCount > 0) {
-        newStatus = "in_progress";
-      }
-
-      this.currentVideo.status = newStatus;
-      this.updateVideoStatusBadge(newStatus);
-      this.updateProgressStats();
-      this.renderPlaylist();
-      return true;
-    } catch (err) {
-      this.showToast(`Lỗi lưu nhãn: ${err.message}`, "❌");
-      return false;
+    if (isAutoSave) {
+      this.updateSaveStatus("Đang tự động lưu...");
     }
+
+    return this._enqueueSave(async () => {
+      try {
+        const res = await fetch("/api/annotation", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+
+        const data = await res.json();
+        if (!res.ok || data.status === "error") {
+          const errText = data.errors ? data.errors.join(", ") : "Lỗi lưu nhãn";
+          throw new Error(errText);
+        }
+
+        const activeCount = typeof data.active_count === "number" ? data.active_count : eventsList.length;
+        const newConfirmed = typeof data.confirmed === "boolean"
+          ? data.confirmed
+          : Boolean(confirm && !isAutoSave && activeCount > 0);
+        const newStatus = data.annotation_status || (
+          activeCount === 0 ? "not_annotated" : (newConfirmed ? "annotated" : "in_progress")
+        );
+
+        targetVideo.status = newStatus;
+        targetVideo.active_count = activeCount;
+        targetVideo.confirmed = newConfirmed;
+
+        const stillSameVideo = Boolean(this.currentVideo && this.currentVideo.rel_path === targetRelPath);
+        const noNewerMutation = this._mutationSeq === reqMutationSeq;
+
+        if (!hasPartialSteps && (!stillSameVideo || noNewerMutation)) {
+          localStorage.removeItem(`kttc_draft_${targetRelPath}`);
+        } else if (hasPartialSteps && stillSameVideo && noNewerMutation) {
+          this.saveLocalDraft(true);
+        }
+
+        if (stillSameVideo) {
+          if (noNewerMutation) {
+            this.isDirty = hasPartialSteps;
+            this.isConfirmed = newConfirmed;
+
+            const timeStr = new Date().toLocaleTimeString();
+            if (isAutoSave) {
+              this.updateSaveStatus(
+                activeCount > 0
+                  ? `Tự động lưu (${timeStr}) · Cần Ctrl+S xác nhận`
+                  : `Tự động lưu (${timeStr})`
+              );
+            } else if (newConfirmed) {
+              this.updateSaveStatus(`Đã xác nhận Xong (${timeStr})`);
+              this.showToast(`✅ Đã xác nhận Xong (${activeCount} bước)!`, "✅");
+            } else {
+              this.updateSaveStatus(`Đã lưu · Chưa có bước (${timeStr})`);
+              this.showToast("⚠️ Đã lưu JSON — cần gán ít nhất 1 bước rồi nhấn Ctrl+S để xác nhận Xong!", "⚠️");
+            }
+          }
+          this.updateVideoStatusBadge(targetVideo.status);
+          this.updateConfirmNote();
+        }
+
+        this.updateProgressStats();
+        this.renderPlaylist();
+        return true;
+      } catch (err) {
+        this.showToast(
+          isAutoSave ? `Lỗi tự động lưu: ${err.message}` : `Lỗi lưu nhãn: ${err.message}`,
+          "❌"
+        );
+        return false;
+      }
+    });
   }
 
   /**
    * Save LocalStorage draft
    */
-  saveLocalDraft() {
+  saveLocalDraft(silent = false) {
     if (!this.currentVideo) return;
     const draftKey = `kttc_draft_${this.currentVideo.rel_path}`;
     localStorage.setItem(
@@ -1499,7 +1994,9 @@ class AppController {
         timestamp: Date.now()
       })
     );
-    this.updateSaveStatus("Đã lưu nháp");
+    if (!silent) {
+      this.updateSaveStatus("Đã lưu nháp · Cần Ctrl+S xác nhận");
+    }
   }
 
   /**
@@ -1514,20 +2011,63 @@ class AppController {
   }
 
   /**
+   * Update Ctrl+S confirmation note banner based on current video state
+   */
+  updateConfirmNote() {
+    if (!this.confirmCtrlSNote || !this.confirmCtrlSNoteText) return;
+    const completedSteps = Object.keys(this.eventsByStep).filter((s) => this.isStepCompleted(s)).length;
+
+    const baseNoteClass = "mx-4 mb-2 px-3 py-2 rounded-lg text-xs flex items-center gap-2 shrink-0 border ";
+    if (!this.currentVideo || completedSteps === 0) {
+      this.confirmCtrlSNote.className = `${baseNoteClass}bg-[#131720] border-[#262f40] text-slate-300`;
+      if (this.confirmCtrlSNoteDot) {
+        this.confirmCtrlSNoteDot.className = "w-2 h-2 rounded-full bg-sky-400 shrink-0";
+      }
+      this.confirmCtrlSNoteText.textContent =
+        "Mỗi bước gán xong sẽ tự động lưu (trạng thái Đang gán). Chỉ cần gán ≥ 1 bước, nhấn Ctrl+S thủ công cho từng video để xác nhận Xong.";
+    } else if (!this.isConfirmed) {
+      this.confirmCtrlSNote.className = `${baseNoteClass}bg-amber-500/15 border-amber-500/40 text-amber-200`;
+      if (this.confirmCtrlSNoteDot) {
+        this.confirmCtrlSNoteDot.className = "w-2 h-2 rounded-full bg-amber-400 shrink-0";
+      }
+      this.confirmCtrlSNoteText.textContent =
+        `Đang gán (${completedSteps} bước, đã tự động lưu) — Nhấn Ctrl+S thủ công để xác nhận Xong!`;
+    } else {
+      this.confirmCtrlSNote.className = `${baseNoteClass}bg-emerald-500/15 border-emerald-500/40 text-emerald-200`;
+      if (this.confirmCtrlSNoteDot) {
+        this.confirmCtrlSNoteDot.className = "w-2 h-2 rounded-full bg-emerald-400 shrink-0";
+      }
+      this.confirmCtrlSNoteText.textContent =
+        `Đã xác nhận Xong (${completedSteps} bước) bằng Ctrl+S. Nếu chỉnh sửa thêm, nhấn Ctrl+S lại để xác nhận.`;
+    }
+  }
+
+  /**
    * Update Top Header Save Status
    */
   updateSaveStatus(status) {
     if (!this.saveStatusIndicator) return;
     let dotColor = "bg-slate-500";
-    if (status.includes("Đã lưu") || status.includes("Đã đồng bộ")) {
-      dotColor = "bg-emerald-400";
-    } else if (status.includes("nháp")) {
+    if (
+      status.includes("Cần Ctrl+S") ||
+      status.includes("Chưa xác nhận") ||
+      status.includes("nháp") ||
+      status.includes("Đang tự động lưu")
+    ) {
       dotColor = "bg-amber-400";
+    } else if (status.includes("Đã xác nhận") || status.includes("Đã lưu") || status.includes("Đã đồng bộ")) {
+      dotColor = "bg-emerald-400";
     } else if (status.includes("Chưa lưu")) {
       dotColor = "bg-rose-400";
     }
 
-    this.saveStatusIndicator.innerHTML = `<span class="w-2 h-2 rounded-full ${dotColor}"></span> ${status}`;
+    this.saveStatusIndicator.textContent = "";
+    const dot = document.createElement("span");
+    dot.className = `w-2 h-2 rounded-full ${dotColor}`;
+    const label = document.createElement("span");
+    label.textContent = status;
+    this.saveStatusIndicator.appendChild(dot);
+    this.saveStatusIndicator.appendChild(label);
   }
 
   /**
@@ -1773,18 +2313,27 @@ class AppController {
       this.closeSliceModal();
       window.remoteSync?.closeSettings?.();
       window.remoteSync?.closeConfirmModal?.();
+      window.remoteSync?.closeReportBrokenModal?.();
+      return;
+    }
+
+    // Ctrl + S (or Cmd + S) -> Confirm & Save Annotation (works even if slider/checkbox has focus)
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      const settingsModal = typeof document !== "undefined" ? document.getElementById("remoteSettingsModal") : null;
+      const reportBrokenModal = typeof document !== "undefined" ? document.getElementById("reportBrokenModal") : null;
+      if (
+        (settingsModal && !settingsModal.classList.contains("hidden")) ||
+        (reportBrokenModal && !reportBrokenModal.classList.contains("hidden"))
+      ) {
+        return;
+      }
+      e.preventDefault();
+      this.saveAnnotation();
       return;
     }
 
     // Ignore keystrokes when typing inside inputs / textareas
     if (["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) {
-      return;
-    }
-
-    // Ctrl + S (or Cmd + S) -> Save Annotation
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-      e.preventDefault();
-      this.saveAnnotation();
       return;
     }
 

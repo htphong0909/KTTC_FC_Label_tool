@@ -26,6 +26,7 @@ class AppOptimizationsTests(unittest.TestCase):
             "TESTING": True,
             "ANNOTATION_DIR": str(self.ann_dir),
             "CUT_CLIPS_DIR": str(self.cuts_dir),
+            "PROXY_CACHE_DIR": str(self.root / "proxies"),
             "DEFAULT_VIDEO_DIR": str(self.video_dir),
             "REMOTE_CONFIG_PATH": str(self.root / "remote_config.json"),
             "REMOTE_MANIFEST_PATH": str(self.root / "remote_manifest.json"),
@@ -1227,6 +1228,581 @@ class AppOptimizationsTests(unittest.TestCase):
         self.assertEqual(len(vids_b_after), 1)
         self.assertEqual(vids_b_after[0]["remote_meta"]["annotator_id"], "ann-b")
         self.assertEqual(vids_b_after[0]["remote_meta"]["sync_status"], "pulled")
+
+    def test_annotation_autosave_vs_manual_confirm_status_rules(self):
+        # 1. Auto-save (confirmed=False) with 1 step -> in_progress
+        r_auto1 = self.client.post(
+            "/api/annotation",
+            json={
+                "video_path": str(self.sample_video),
+                "fps": 30.0,
+                "duration_sec": 30.0,
+                "confirmed": False,
+                "events": [{"label": "B1", "start_sec": 1.0, "key_sec": 1.5, "end_sec": 2.0}],
+            },
+        )
+        self.assertEqual(r_auto1.status_code, 200)
+        d_auto1 = r_auto1.get_json()
+        self.assertFalse(d_auto1["confirmed"])
+        self.assertEqual(d_auto1["annotation_status"], "in_progress")
+        self.assertEqual(d_auto1["active_count"], 1)
+
+        saved_json = json.loads((self.ann_dir / "sample.json").read_text(encoding="utf-8"))
+        self.assertIs(saved_json["confirmed"], False)
+
+        vids1 = self.client.get("/api/videos").get_json()["videos"]
+        self.assertEqual(vids1[0]["status"], "in_progress")
+        self.assertFalse(vids1[0]["confirmed"])
+
+        get1 = self.client.get(f"/api/annotation?path={self.sample_video}").get_json()
+        self.assertFalse(get1["confirmed"])
+        self.assertEqual(get1["annotation_status"], "in_progress")
+
+        # 2. Auto-save (confirmed=False) with 9 steps -> STILL in_progress (must NOT become annotated)
+        nine_events = [
+            {"label": f"B{i}", "start_sec": float(i * 2), "key_sec": float(i * 2) + 0.5, "end_sec": float(i * 2) + 1.0}
+            for i in range(1, 10)
+        ]
+        r_auto9 = self.client.post(
+            "/api/annotation",
+            json={
+                "video_path": str(self.sample_video),
+                "fps": 30.0,
+                "duration_sec": 30.0,
+                "confirmed": False,
+                "events": nine_events,
+            },
+        )
+        self.assertEqual(r_auto9.status_code, 200)
+        self.assertFalse(r_auto9.get_json()["confirmed"])
+        self.assertEqual(r_auto9.get_json()["annotation_status"], "in_progress")
+        vids9 = self.client.get("/api/videos").get_json()["videos"]
+        self.assertEqual(vids9[0]["status"], "in_progress")
+
+        # 3. Manual confirm (confirmed=True) with only 1 step -> annotated!
+        r_conf1 = self.client.post(
+            "/api/annotation",
+            json={
+                "video_path": str(self.sample_video),
+                "fps": 30.0,
+                "duration_sec": 30.0,
+                "confirmed": True,
+                "events": [{"label": "B1", "start_sec": 1.0, "key_sec": 1.5, "end_sec": 2.0}],
+            },
+        )
+        self.assertEqual(r_conf1.status_code, 200)
+        d_conf1 = r_conf1.get_json()
+        self.assertTrue(d_conf1["confirmed"])
+        self.assertEqual(d_conf1["annotation_status"], "annotated")
+        self.assertEqual(d_conf1["active_count"], 1)
+
+        vids_conf = self.client.get("/api/videos").get_json()["videos"]
+        self.assertEqual(vids_conf[0]["status"], "annotated")
+        self.assertTrue(vids_conf[0]["confirmed"])
+
+        get_conf = self.client.get(f"/api/annotation?path={self.sample_video}").get_json()
+        self.assertTrue(get_conf["confirmed"])
+        self.assertEqual(get_conf["annotation_status"], "annotated")
+
+        # 4. Manual confirm with 0 active steps -> confirmed=False, not_annotated
+        r_conf0 = self.client.post(
+            "/api/annotation",
+            json={
+                "video_path": str(self.sample_video),
+                "fps": 30.0,
+                "duration_sec": 30.0,
+                "confirmed": True,
+                "events": [],
+            },
+        )
+        self.assertEqual(r_conf0.status_code, 200)
+        self.assertFalse(r_conf0.get_json()["confirmed"])
+        self.assertEqual(r_conf0.get_json()["annotation_status"], "not_annotated")
+        self.assertEqual(self.client.get("/api/videos").get_json()["videos"][0]["status"], "not_annotated")
+
+        # 5. Confirm then subsequent auto-save (confirmed=False) -> reverts back to in_progress
+        self.client.post(
+            "/api/annotation",
+            json={
+                "video_path": str(self.sample_video),
+                "fps": 30.0,
+                "duration_sec": 30.0,
+                "confirmed": True,
+                "events": [{"label": "B1", "start_sec": 1.0, "key_sec": 1.5, "end_sec": 2.0}],
+            },
+        )
+        self.assertEqual(self.client.get("/api/videos").get_json()["videos"][0]["status"], "annotated")
+        self.client.post(
+            "/api/annotation",
+            json={
+                "video_path": str(self.sample_video),
+                "fps": 30.0,
+                "duration_sec": 30.0,
+                "confirmed": False,
+                "events": [
+                    {"label": "B1", "start_sec": 1.0, "key_sec": 1.5, "end_sec": 2.0},
+                    {"label": "B2", "start_sec": 3.0, "key_sec": 3.5, "end_sec": 4.0},
+                ],
+            },
+        )
+        vids_reverted = self.client.get("/api/videos").get_json()["videos"]
+        self.assertEqual(vids_reverted[0]["status"], "in_progress")
+        self.assertFalse(vids_reverted[0]["confirmed"])
+
+        # 6. Legacy JSON files without "confirmed" key -> >=8 steps annotated, 1..7 steps in_progress
+        (self.ann_dir / "sample.json").write_text(
+            json.dumps({"video_name": "sample.mp4", "fps": 30.0, "duration_sec": 30.0, "events": nine_events[:8]}),
+            encoding="utf-8",
+        )
+        vids_leg8 = self.client.get("/api/videos").get_json()["videos"]
+        self.assertEqual(vids_leg8[0]["status"], "annotated")
+        self.assertTrue(vids_leg8[0]["confirmed"])
+
+        (self.ann_dir / "sample.json").write_text(
+            json.dumps({"video_name": "sample.mp4", "fps": 30.0, "duration_sec": 30.0, "events": nine_events[:2]}),
+            encoding="utf-8",
+        )
+        vids_leg2 = self.client.get("/api/videos").get_json()["videos"]
+        self.assertEqual(vids_leg2[0]["status"], "in_progress")
+        self.assertFalse(vids_leg2[0]["confirmed"])
+
+    def test_report_broken_conflicts_cleanup_and_proxy_removal(self):
+        from tools.video_labeler.remote_sync import HttpSyncError
+        from tools.video_labeler.video_proxy import get_proxy_path
+
+        cache_dir = self.root / "proxies"
+        q_dir = self.video_dir / "remote_queue" / "phong" / "dot_cu"
+        q_dir.mkdir(parents=True, exist_ok=True)
+        v_broken = q_dir / "broken.mp4"
+        v_broken.write_bytes(b"BROKEN_VIDEO")
+        proxy_broken = get_proxy_path(v_broken, cache_dir)
+        proxy_broken.parent.mkdir(parents=True, exist_ok=True)
+        proxy_broken.write_bytes(b"PROXY_BROKEN")
+
+        manifest_path = self.root / "remote_manifest.json"
+        manifest_path.write_text(
+            json.dumps({
+                "clips": {
+                    "c-broken": {
+                        "clip_id": "c-broken",
+                        "abs_path": str(v_broken).replace("\\", "/"),
+                        "annotator_id": "ann-phong",
+                        "annotator_slug": "phong",
+                        "category_slug": "dot_cu",
+                        "sync_status": "pulled",
+                    }
+                }
+            }),
+            encoding="utf-8",
+        )
+        self.client.post("/api/remote/config", json={"server_url": "http://127.0.0.1:9999", "api_key": "test-key"})
+
+        # Validation errors
+        self.assertEqual(self.client.post("/api/remote/report_broken", json={}).status_code, 400)
+        self.assertEqual(
+            self.client.post(
+                "/api/remote/report_broken",
+                json={"clip_id": "c-broken", "annotator_id": "ann-phong", "video_path": str(v_broken), "reason": "BAD"},
+            ).status_code,
+            400,
+        )
+
+        # 200 without cleanup marks reported_broken and keeps video + proxy
+        with patch(
+            "tools.video_labeler.app.RemoteSyncClient.report_broken_clip",
+            return_value={"clip": {"id": "c-broken", "labelingStatus": "BROKEN"}},
+        ):
+            r_keep = self.client.post(
+                "/api/remote/report_broken",
+                json={
+                    "clip_id": "c-broken",
+                    "annotator_id": "ann-phong",
+                    "video_path": str(v_broken),
+                    "reason": "BLACK_SCREEN_CODEC",
+                    "note": "den man hinh",
+                    "cleanup_local": False,
+                },
+            )
+        self.assertEqual(r_keep.status_code, 200)
+        self.assertFalse(r_keep.get_json()["cleaned_local"])
+        self.assertTrue(v_broken.exists())
+        self.assertTrue(proxy_broken.exists())
+        m_after = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(m_after["clips"]["c-broken"]["sync_status"], "reported_broken")
+        self.assertEqual(m_after["clips"]["c-broken"]["broken_reason"], "BLACK_SCREEN_CODEC")
+        self.assertEqual(m_after["clips"]["c-broken"]["broken_note"], "den man hinh")
+
+        # 409 CLIP_ALREADY_LABELED does NOT mark rejected_owner
+        with patch(
+            "tools.video_labeler.app.RemoteSyncClient.report_broken_clip",
+            side_effect=HttpSyncError(409, "HTTP 409: Đã gán", error_code="CLIP_ALREADY_LABELED"),
+        ):
+            r_labeled = self.client.post(
+                "/api/remote/report_broken",
+                json={
+                    "clip_id": "c-broken",
+                    "annotator_id": "ann-phong",
+                    "video_path": str(v_broken),
+                    "reason": "CORRUPTED_FILE",
+                },
+            )
+        self.assertEqual(r_labeled.status_code, 409)
+        self.assertEqual(r_labeled.get_json()["error_code"], "CLIP_ALREADY_LABELED")
+        self.assertFalse(r_labeled.get_json()["rejected_owner"])
+        m_lab = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(m_lab["clips"]["c-broken"]["sync_status"], "reported_broken")
+
+        # 409 CLIP_ALREADY_BROKEN returns already_broken=True
+        with patch(
+            "tools.video_labeler.app.RemoteSyncClient.report_broken_clip",
+            side_effect=HttpSyncError(409, "HTTP 409: Đã báo lỗi", error_code="CLIP_ALREADY_BROKEN"),
+        ):
+            r_ab = self.client.post(
+                "/api/remote/report_broken",
+                json={
+                    "clip_id": "c-broken",
+                    "annotator_id": "ann-phong",
+                    "video_path": str(v_broken),
+                    "reason": "CORRUPTED_FILE",
+                },
+            )
+        self.assertEqual(r_ab.status_code, 409)
+        self.assertTrue(r_ab.get_json()["already_broken"])
+        self.assertFalse(r_ab.get_json()["rejected_owner"])
+
+        # 409 CLIP_OWNED_BY_OTHER marks rejected_owner
+        with patch(
+            "tools.video_labeler.app.RemoteSyncClient.report_broken_clip",
+            side_effect=HttpSyncError(409, "HTTP 409: Người khác giữ", error_code="CLIP_OWNED_BY_OTHER"),
+        ):
+            r_own = self.client.post(
+                "/api/remote/report_broken",
+                json={
+                    "clip_id": "c-broken",
+                    "annotator_id": "ann-phong",
+                    "video_path": str(v_broken),
+                    "reason": "CORRUPTED_FILE",
+                },
+            )
+        self.assertEqual(r_own.status_code, 409)
+        self.assertTrue(r_own.get_json()["rejected_owner"])
+        self.assertEqual(r_own.get_json()["error_code"], "CLIP_OWNED_BY_OTHER")
+        m_own = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(m_own["clips"]["c-broken"]["sync_status"], "rejected_owner")
+
+        # 200 with cleanup deletes local video, cached proxy, empty category dir, and manifest entry
+        def fake_report_clean(_self, clip_id, annotator_id, reason, note="", cleanup_local=False, local_video_path=None):
+            if cleanup_local and local_video_path and Path(local_video_path).exists():
+                Path(local_video_path).unlink()
+            return {"clip": {"id": clip_id, "labelingStatus": "BROKEN"}}
+
+        with patch("tools.video_labeler.app.RemoteSyncClient.report_broken_clip", new=fake_report_clean):
+            r_clean = self.client.post(
+                "/api/remote/report_broken",
+                json={
+                    "clip_id": "c-broken",
+                    "annotator_id": "ann-phong",
+                    "video_path": str(v_broken),
+                    "reason": "WRONG_CONTENT",
+                    "cleanup_local": True,
+                },
+            )
+        self.assertEqual(r_clean.status_code, 200)
+        self.assertTrue(r_clean.get_json()["cleaned_local"])
+        self.assertFalse(v_broken.exists())
+        self.assertFalse(proxy_broken.exists())
+        self.assertFalse(q_dir.exists())
+        m_clean = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertNotIn("c-broken", m_clean["clips"])
+
+        # Proxy cleanup on cleanup_local, release, upload, upload_batch
+        for idx, action in enumerate(("cleanup_local", "release", "upload", "upload_batch")):
+            q_dir.mkdir(parents=True, exist_ok=True)
+            vp = q_dir / f"{action}_{idx}.mp4"
+            vp.write_bytes(f"VID_{action}".encode("utf-8"))
+            px = get_proxy_path(vp, cache_dir)
+            px.write_bytes(b"PROXY")
+            if action in ("upload", "upload_batch"):
+                ann_sub = self.ann_dir / "phong" / "dot_cu"
+                ann_sub.mkdir(parents=True, exist_ok=True)
+                (ann_sub / f"{action}_{idx}.json").write_text(
+                    json.dumps({
+                        "video_name": vp.name,
+                        "fps": 30.0,
+                        "duration_sec": 20.0,
+                        "events": [{"label": "B1", "start_sec": 1.0, "key_sec": 1.5, "end_sec": 2.0}],
+                    }),
+                    encoding="utf-8",
+                )
+            if action == "cleanup_local":
+                self.client.post("/api/remote/cleanup_local", json={"clip_id": f"c-{idx}", "video_path": str(vp)})
+            elif action == "release":
+                with patch("tools.video_labeler.app.RemoteSyncClient.release_clip", return_value={"clip": {}}):
+                    self.client.post(
+                        "/api/remote/release",
+                        json={"clip_id": f"c-{idx}", "annotator_id": "ann-phong", "video_path": str(vp)},
+                    )
+            else:
+                def _fake_up(_self, cid, aid, ann, cleanup_local=False, local_video_path=None):
+                    if cleanup_local and local_video_path and Path(local_video_path).exists():
+                        Path(local_video_path).unlink()
+                    return {"clip": {"id": cid}}
+
+                with patch("tools.video_labeler.app.RemoteSyncClient.upload_label", new=_fake_up):
+                    if action == "upload":
+                        self.client.post(
+                            "/api/remote/upload",
+                            json={
+                                "clip_id": f"c-{idx}",
+                                "annotator_id": "ann-phong",
+                                "video_path": str(vp),
+                                "confirm_incomplete": True,
+                                "cleanup_local": True,
+                            },
+                        )
+                    else:
+                        self.client.post(
+                            "/api/remote/upload_batch",
+                            json={
+                                "annotator_id": "ann-phong",
+                                "confirm_incomplete": True,
+                                "cleanup_local": True,
+                                "items": [{"clip_id": f"c-{idx}", "video_path": str(vp)}],
+                            },
+                        )
+            self.assertFalse(vp.exists(), action)
+            self.assertFalse(px.exists(), action)
+
+    def test_pull_revoked_clips_marks_broken_separately_from_rejected_owner(self):
+        import time
+
+        q_a = self.video_dir / "remote_queue" / "nguyen_van_a" / "dot_cu"
+        q_a.mkdir(parents=True, exist_ok=True)
+        f_broken = q_a / "b.mp4"
+        f_other = q_a / "o.mp4"
+        f_broken.write_bytes(b"B")
+        f_other.write_bytes(b"O")
+
+        manifest_path = self.root / "remote_manifest.json"
+        manifest_path.write_text(
+            json.dumps({
+                "clips": {
+                    "clip-b": {
+                        "clip_id": "clip-b",
+                        "abs_path": str(f_broken).replace("\\", "/"),
+                        "annotator_id": "ann-1",
+                        "annotator_slug": "nguyen_van_a",
+                        "sync_status": "pulled",
+                    },
+                    "clip-o": {
+                        "clip_id": "clip-o",
+                        "abs_path": str(f_other).replace("\\", "/"),
+                        "annotator_id": "ann-1",
+                        "annotator_slug": "nguyen_van_a",
+                        "sync_status": "pulled",
+                    },
+                }
+            }),
+            encoding="utf-8",
+        )
+        self.client.post("/api/remote/config", json={"server_url": "http://127.0.0.1:9999", "api_key": "test-key"})
+
+        def fake_pull(_self, annotator_id, local_clip_ids=None):
+            return {
+                "annotator": {"id": "ann-1", "displayName": "Nguyễn Văn A", "maxConcurrent": 5},
+                "newlyAssignedCount": 0,
+                "activeCount": 0,
+                "quotaFull": False,
+                "revokedClips": [
+                    {"id": "clip-b", "status": "BROKEN", "brokenReason": "CORRUPTED_FILE"},
+                    {"id": "clip-o", "assignedAnnotatorName": "Trần Văn B"},
+                ],
+                "clips": [],
+            }
+
+        with patch("tools.video_labeler.app.RemoteSyncClient.pull_batch", new=fake_pull):
+            resp = self.client.post("/api/remote/pull", json={"annotator_id": "ann-1"})
+            self.assertEqual(resp.status_code, 200)
+            jid = resp.get_json()["job_id"]
+            prog = self.client.get(f"/api/remote/pull_progress?job_id={jid}").get_json()
+            self.assertEqual(prog["status"], "finished")
+
+        final_m = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(final_m["clips"]["clip-b"]["sync_status"], "reported_broken")
+        self.assertEqual(final_m["clips"]["clip-b"]["broken_reason"], "CORRUPTED_FILE")
+        self.assertEqual(final_m["clips"]["clip-b"]["owner_error"], "Video đã được đánh dấu báo lỗi trên Web.")
+        self.assertEqual(final_m["clips"]["clip-o"]["sync_status"], "rejected_owner")
+        self.assertEqual(final_m["clips"]["clip-o"]["owner_error"], "Video đã thuộc người khác (Trần Văn B)")
+
+    def test_locked_file_cleanup_local_keeps_manifest_and_reports_false(self):
+        from tools.video_labeler.video_proxy import get_proxy_path
+
+        cache_dir = self.root / "proxies"
+        q_dir = self.video_dir / "remote_queue" / "phong" / "dot_cu"
+        q_dir.mkdir(parents=True, exist_ok=True)
+        locked_v = q_dir / "locked.mp4"
+        locked_v.write_bytes(b"LOCKED_BYTES")
+        locked_px = get_proxy_path(locked_v, cache_dir)
+        locked_px.parent.mkdir(parents=True, exist_ok=True)
+        locked_px.write_bytes(b"LOCKED_PROXY")
+
+        ann_sub = self.ann_dir / "phong" / "dot_cu"
+        ann_sub.mkdir(parents=True, exist_ok=True)
+        (ann_sub / "locked.json").write_text(
+            json.dumps({
+                "video_name": "locked.mp4",
+                "fps": 30.0,
+                "duration_sec": 20.0,
+                "events": [{"label": "B1", "start_sec": 1.0, "key_sec": 1.5, "end_sec": 2.0}],
+            }),
+            encoding="utf-8",
+        )
+        manifest_path = self.root / "remote_manifest.json"
+        manifest_path.write_text(
+            json.dumps({
+                "clips": {
+                    "c-lock": {
+                        "clip_id": "c-lock",
+                        "abs_path": str(locked_v).replace("\\", "/"),
+                        "annotator_id": "ann-phong",
+                        "annotator_slug": "phong",
+                        "category_slug": "dot_cu",
+                        "sync_status": "pulled",
+                    }
+                }
+            }),
+            encoding="utf-8",
+        )
+        self.client.post("/api/remote/config", json={"server_url": "http://127.0.0.1:9999", "api_key": "test-key"})
+
+        # Simulate Windows PermissionError swallowed during unlink -> file still exists
+        with patch(
+            "tools.video_labeler.app.RemoteSyncClient.report_broken_clip",
+            return_value={"clip": {"id": "c-lock", "labelingStatus": "BROKEN"}},
+        ):
+            r_rb = self.client.post(
+                "/api/remote/report_broken",
+                json={
+                    "clip_id": "c-lock",
+                    "annotator_id": "ann-phong",
+                    "video_path": str(locked_v),
+                    "reason": "BLACK_SCREEN_CODEC",
+                    "note": "dang mo",
+                    "cleanup_local": True,
+                },
+            )
+        self.assertEqual(r_rb.status_code, 200)
+        self.assertFalse(r_rb.get_json()["cleaned_local"])
+        self.assertTrue(locked_v.exists())
+        self.assertTrue(locked_px.exists())
+        m_rb = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertIn("c-lock", m_rb["clips"])
+        self.assertEqual(m_rb["clips"]["c-lock"]["sync_status"], "reported_broken")
+        self.assertEqual(m_rb["clips"]["c-lock"]["broken_reason"], "BLACK_SCREEN_CODEC")
+
+        with patch(
+            "tools.video_labeler.app.RemoteSyncClient.upload_label",
+            return_value={"clip": {"id": "c-lock", "labelingStatus": "LABELED"}},
+        ):
+            r_up = self.client.post(
+                "/api/remote/upload",
+                json={
+                    "clip_id": "c-lock",
+                    "annotator_id": "ann-phong",
+                    "video_path": str(locked_v),
+                    "confirm_incomplete": True,
+                    "cleanup_local": True,
+                },
+            )
+            r_batch = self.client.post(
+                "/api/remote/upload_batch",
+                json={
+                    "annotator_id": "ann-phong",
+                    "confirm_incomplete": True,
+                    "cleanup_local": True,
+                    "items": [{"clip_id": "c-lock", "video_path": str(locked_v)}],
+                },
+            )
+        self.assertEqual(r_up.status_code, 200)
+        self.assertFalse(r_up.get_json()["cleaned_local"])
+        self.assertEqual(r_batch.status_code, 200)
+        self.assertFalse(r_batch.get_json()["results"][0]["cleaned_local"])
+        self.assertTrue(locked_v.exists())
+        self.assertTrue(locked_px.exists())
+        m_up = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(m_up["clips"]["c-lock"]["sync_status"], "uploaded")
+
+    def test_server_mode_isolation_and_720p_proxy_defaults(self):
+        from tools.video_labeler.video_proxy import get_proxy_path, probe_video_codec
+
+        cfg_path = self.root / "srv_remote_config.json"
+        cfg_path.write_text(
+            json.dumps({
+                "server_url": "https://kttcfc.io.vn",
+                "api_key": "server-secret-123",
+                "selected_annotator_id": "",
+                "cleanup_after_upload": False,
+            }),
+            encoding="utf-8",
+        )
+        srv_app = create_app({
+            "TESTING": True,
+            "SERVER_MODE": True,
+            "PROXY_QUALITY": "720p",
+            "ANNOTATION_DIR": str(self.ann_dir),
+            "CUT_CLIPS_DIR": str(self.cuts_dir),
+            "PROXY_CACHE_DIR": str(self.root / "proxies"),
+            "DEFAULT_VIDEO_DIR": str(self.video_dir),
+            "REMOTE_CONFIG_PATH": str(cfg_path),
+            "REMOTE_MANIFEST_PATH": str(self.root / "srv_manifest.json"),
+        })
+        srv_client = srv_app.test_client()
+
+        # 1. Health endpoint exposes mode & quality
+        r_health = srv_client.get("/api/health")
+        self.assertEqual(r_health.status_code, 200)
+        self.assertEqual(r_health.get_json(), {"ok": True, "server_mode": True, "proxy_quality": "720p"})
+
+        # 2. Config GET returns masked key + server_mode; POST rejects changing server_url/api_key
+        r_cfg = srv_client.get("/api/remote/config")
+        self.assertEqual(r_cfg.status_code, 200)
+        d_cfg = r_cfg.get_json()
+        self.assertTrue(d_cfg["server_mode"])
+        self.assertEqual(d_cfg["proxy_quality"], "720p")
+        self.assertNotIn("server-secret-123", json.dumps(d_cfg))
+
+        self.assertEqual(
+            srv_client.post("/api/remote/config", json={"server_url": "http://evil"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            srv_client.post("/api/remote/config", json={"api_key": "hijacked"}).status_code,
+            403,
+        )
+
+        # 3. annotator_folder does NOT persist selected_annotator_id into shared remote_config.json
+        r_dir = srv_client.post(
+            "/api/remote/annotator_folder",
+            json={"annotator_id": "ann-1", "display_name": "Anh Nhân"},
+        )
+        self.assertEqual(r_dir.status_code, 200)
+        saved_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved_cfg["selected_annotator_id"], "")
+
+        # 4. /api/videos rejects absolute paths outside BASE_DIR in server mode
+        r_outside = srv_client.get(f"/api/videos?folder={self.root}")
+        self.assertEqual(r_outside.status_code, 403)
+
+        # 5. 720p proxy cache key differs from original, and probe marks needs_proxy=True for 720p
+        p_orig = get_proxy_path(self.sample_video, self.root / "proxies", quality="original")
+        p_720 = get_proxy_path(self.sample_video, self.root / "proxies", quality="720p")
+        self.assertNotEqual(p_orig, p_720)
+        fake_stderr = "Stream #0:0(und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(tv, bt709), 1280x720, 30 fps\n"
+        with patch("tools.video_labeler.video_proxy.subprocess.run") as mock_run:
+            mock_run.return_value.stderr = fake_stderr
+            probe_720 = probe_video_codec(self.sample_video, quality="720p")
+        self.assertTrue(probe_720["needs_proxy"])
+        self.assertIn("quality:720p", probe_720["reasons"])
 
 
 if __name__ == "__main__":

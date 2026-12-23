@@ -25,6 +25,10 @@ class MockServerState:
         self.pull_payloads = []
         self.upload_calls = 0
         self.release_calls = 0
+        self.report_broken_calls = 0
+        self.report_broken_payloads = []
+        self.report_broken_conflict_code = None
+        self.report_broken_conflict_msg = None
         self.fail_upload = False
         self.upload_conflict = False
         self.revoked_clips = []
@@ -142,6 +146,34 @@ def make_handler(state: MockServerState):
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(json.dumps({"clip": {"id": "clip-1", "labelingStatus": "UNLABELED"}}).encode("utf-8"))
+                return
+
+            if self.path == "/api/labeling/clips/clip-1/report-broken":
+                state.report_broken_calls += 1
+                state.report_broken_payloads.append(parsed_body)
+                if state.report_broken_conflict_code:
+                    self.send_response(409)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(
+                        json.dumps({
+                            "error": state.report_broken_conflict_msg or "Conflict",
+                            "errorCode": state.report_broken_conflict_code,
+                        }).encode("utf-8")
+                    )
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(
+                    json.dumps({
+                        "clip": {
+                            "id": "clip-1",
+                            "labelingStatus": "BROKEN",
+                            "brokenReason": parsed_body.get("reason"),
+                        }
+                    }).encode("utf-8")
+                )
                 return
 
             self.send_response(404)
@@ -344,8 +376,60 @@ class RemoteSyncTests(unittest.TestCase):
                 local_video_path=dest_file,
             )
         self.assertEqual(err_ctx.exception.status_code, 409)
+        self.assertIsNone(err_ctx.exception.error_code)
         self.assertIn("Nguyễn Văn B", str(err_ctx.exception))
         self.assertTrue(dest_file.exists())
+
+    def test_report_broken_clip_and_http_sync_error_code(self):
+        dest_file = self.root / "broken.mp4"
+        dest_file.write_bytes(b"BROKEN")
+
+        with self.assertRaises(ValueError):
+            self.client.report_broken_clip("clip-1", "ann-1", "INVALID_REASON")
+
+        # 409 conflict parses errorCode and keeps local file
+        self.state.report_broken_conflict_code = "CLIP_ALREADY_LABELED"
+        self.state.report_broken_conflict_msg = "Video đã hoàn tất gán nhãn"
+        with self.assertRaises(HttpSyncError) as ctx:
+            self.client.report_broken_clip(
+                "clip-1",
+                "ann-1",
+                "BLACK_SCREEN_CODEC",
+                note="man hinh den",
+                cleanup_local=True,
+                local_video_path=dest_file,
+            )
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertEqual(ctx.exception.error_code, "CLIP_ALREADY_LABELED")
+        self.assertTrue(dest_file.exists())
+
+        # 200 OK without cleanup preserves file and truncates note to 1000 chars
+        self.state.report_broken_conflict_code = None
+        long_note = "  " + ("x" * 1200) + "  "
+        res = self.client.report_broken_clip(
+            "clip-1",
+            "ann-1",
+            "CORRUPTED_FILE",
+            note=long_note,
+            cleanup_local=False,
+            local_video_path=dest_file,
+        )
+        self.assertEqual(res["clip"]["labelingStatus"], "BROKEN")
+        self.assertTrue(dest_file.exists())
+        self.assertEqual(self.state.report_broken_payloads[-1]["annotatorId"], "ann-1")
+        self.assertEqual(self.state.report_broken_payloads[-1]["reason"], "CORRUPTED_FILE")
+        self.assertEqual(len(self.state.report_broken_payloads[-1]["note"]), 1000)
+
+        # 200 OK with cleanup removes local file
+        self.client.report_broken_clip(
+            "clip-1",
+            "ann-1",
+            "OTHER",
+            note="",
+            cleanup_local=True,
+            local_video_path=dest_file,
+        )
+        self.assertFalse(dest_file.exists())
 
 
 if __name__ == "__main__":

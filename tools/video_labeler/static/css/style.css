@@ -245,6 +245,19 @@ body {
   color: #6ee7b7;
   border: 1px solid rgba(16, 185, 129, 0.35);
 }
+.badge-status-broken {
+  background-color: rgba(244, 63, 94, 0.16);
+  color: #fda4af;
+  border: 1px solid rgba(244, 63, 94, 0.38);
+}
+
+/* --- Video Playback Proxy Overlay --- */
+#videoPlaybackOverlay {
+  background-color: rgba(12, 15, 20, 0.92);
+}
+#videoPlaybackOverlay.is-error #videoPlaybackTitle {
+  color: #fda4af;
+}
 
 /* --- Timeline Canvas Container --- */
 .timeline-container {

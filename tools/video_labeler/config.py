@@ -16,6 +16,14 @@ else:
 
 ANNOTATION_DIR = BASE_DIR / "KET_QUA"
 CUT_CLIPS_DIR = BASE_DIR / "outputs" / "cut_clips"
+PROXY_CACHE_DIR = BASE_DIR / "outputs" / "playback_proxies"
+SERVER_MODE = os.environ.get("LABELER_SERVER_MODE", "").strip().lower() in ("1", "true", "yes")
+PROXY_QUALITY = os.environ.get("LABELER_PROXY_QUALITY", "720p" if SERVER_MODE else "original").strip().lower()
+try:
+    PROXY_MAX_CACHE_BYTES = int(float(os.environ.get("LABELER_PROXY_CACHE_GB", "20" if SERVER_MODE else "0.5")) * 1024 * 1024 * 1024)
+except ValueError:
+    PROXY_MAX_CACHE_BYTES = (20 if SERVER_MODE else 0) * 1024 * 1024 * 1024 or 512 * 1024 * 1024
+MAX_TRANSCODE_CONCURRENCY = max(1, int(os.environ.get("LABELER_MAX_TRANSCODES", "2")))
 REMOTE_CONFIG_PATH = BASE_DIR / "remote_config.json"
 REMOTE_QUEUE_DIR = DEFAULT_VIDEO_DIR / "remote_queue"
 REMOTE_MANIFEST_PATH = REMOTE_QUEUE_DIR / "remote_manifest.json"

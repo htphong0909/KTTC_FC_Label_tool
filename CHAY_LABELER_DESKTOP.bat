@@ -15,10 +15,9 @@ if exist ".venv\Scripts\python.exe" (
     set "PYTHON_EXE=.venv\Scripts\python.exe"
 ) else (
     echo [!] Chua thay moi truong ao .venv.
-    if exist "CAI_DAT_LABELER.bat" (
-        echo [!] Vui long chay CAI_DAT_LABELER.bat truoc de cai dat tu dong.
-        echo.
-    )
+    echo [!] Ban co the cai thu vien bang: pip install -r requirements.txt
+    echo [!] Hoac dung bo cai dat doc lap KTTC_FC_Labeler_Setup.exe trong thu muc dist\.
+    echo.
     py -3.12 --version >nul 2>nul
     if %ERRORLEVEL% EQU 0 (
         set "PYTHON_EXE=py -3.12"

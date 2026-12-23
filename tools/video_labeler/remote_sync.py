@@ -17,6 +17,7 @@ _CONFIG_LOCK = threading.Lock()
 _MANIFEST_LOCK = threading.Lock()
 _CHUNK_SIZE = 256 * 1024
 _USER_AGENT = "KTTC-CutVideo-Labeler/1.0"
+BROKEN_REASONS = ("BLACK_SCREEN_CODEC", "CORRUPTED_FILE", "WRONG_CONTENT", "OTHER")
 
 
 def _atomic_write_json(target: Path, payload: Dict) -> None:
@@ -158,9 +159,10 @@ def validate_for_remote_upload(
 class HttpSyncError(RuntimeError):
     """HTTP error raised by RemoteSyncClient preserving the HTTP status code."""
 
-    def __init__(self, status_code: int, message: str):
+    def __init__(self, status_code: int, message: str, error_code: Optional[str] = None):
         super().__init__(message)
         self.status_code = status_code
+        self.error_code = error_code
 
 
 class RemoteSyncClient:
@@ -193,12 +195,19 @@ class RemoteSyncClient:
             raise RuntimeError(f"URL server Web không hợp lệ: {err}") from err
         except urllib.error.HTTPError as err:
             raw_err = err.read().decode("utf-8", errors="ignore")
+            error_code: Optional[str] = None
             try:
                 parsed = json.loads(raw_err)
-                msg = (parsed.get("error") if isinstance(parsed, dict) else None) or raw_err or str(err)
+                if isinstance(parsed, dict):
+                    msg = parsed.get("error") or raw_err or str(err)
+                    raw_code = parsed.get("errorCode")
+                    if raw_code is not None and str(raw_code).strip():
+                        error_code = str(raw_code).strip()
+                else:
+                    msg = raw_err or str(err)
             except Exception:
                 msg = raw_err or str(err)
-            raise HttpSyncError(err.code, f"HTTP {err.code}: {msg}") from err
+            raise HttpSyncError(err.code, f"HTTP {err.code}: {msg}", error_code=error_code) from err
         except urllib.error.URLError as err:
             raise RuntimeError(f"Không thể kết nối server Web: {err.reason}") from err
 
@@ -315,9 +324,10 @@ class RemoteSyncClient:
         local_video_path: Optional[Path] = None,
     ) -> Dict:
         """Upload validated annotations for a clip and optionally remove the local video on 200 OK."""
+        quoted_id = urllib.parse.quote(clip_id, safe="")
         res = self._request_json(
             "POST",
-            f"/api/labeling/clips/{clip_id}/label",
+            f"/api/labeling/clips/{quoted_id}/label",
             {"annotatorId": annotator_id, "annotation": annotation},
         )
         if cleanup_local and local_video_path:
@@ -331,8 +341,41 @@ class RemoteSyncClient:
 
     def release_clip(self, clip_id: str, annotator_id: str) -> Dict:
         """Release a leased clip back to the remote unassigned queue."""
+        quoted_id = urllib.parse.quote(clip_id, safe="")
         return self._request_json(
             "POST",
-            f"/api/labeling/clips/{clip_id}/release",
+            f"/api/labeling/clips/{quoted_id}/release",
             {"annotatorId": annotator_id},
         )
+
+    def report_broken_clip(
+        self,
+        clip_id: str,
+        annotator_id: str,
+        reason: str,
+        note: str = "",
+        cleanup_local: bool = False,
+        local_video_path: Optional[Path] = None,
+    ) -> Dict:
+        """Report a clip as broken/unusable and optionally remove the local video on 200 OK."""
+        clean_reason = str(reason or "").strip()
+        if clean_reason not in BROKEN_REASONS:
+            raise ValueError(f"Lý do báo lỗi không hợp lệ: {clean_reason}")
+        quoted_id = urllib.parse.quote(clip_id, safe="")
+        res = self._request_json(
+            "POST",
+            f"/api/labeling/clips/{quoted_id}/report-broken",
+            {
+                "annotatorId": annotator_id,
+                "reason": clean_reason,
+                "note": (note or "").strip()[:1000],
+            },
+        )
+        if cleanup_local and local_video_path:
+            local_path = Path(local_video_path)
+            if local_path.exists():
+                try:
+                    local_path.unlink()
+                except OSError:
+                    pass
+        return res

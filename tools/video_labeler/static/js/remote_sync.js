@@ -9,7 +9,10 @@ class RemoteSyncController {
     this.cleanupAfterUpload = false;
     this.pullPollTimer = null;
     this.pendingConfirmCallback = null;
+    this.pendingReportBrokenVideo = null;
+    this.isReportingBroken = false;
     this.isPullLocked = false;
+    this.serverMode = Boolean(typeof window !== "undefined" && window.LABELER_SERVER_MODE);
 
     this.initElements();
     this.bindEvents();
@@ -24,6 +27,8 @@ class RemoteSyncController {
     this.btnPull = document.getElementById("btnRemotePull");
     this.btnUploadAll = document.getElementById("btnRemoteUploadAll");
     this.btnSaveAndUpload = document.getElementById("btnSaveAndUploadRemote");
+    this.btnReportBroken = document.getElementById("btnReportBroken");
+    this.btnOverlayReportBroken = document.getElementById("btnOverlayReportBroken");
     this.chkCleanup = document.getElementById("chkCleanupAfterUpload");
 
     this.pullProgressBox = document.getElementById("remotePullProgressBox");
@@ -43,6 +48,14 @@ class RemoteSyncController {
     this.confirmMessage = document.getElementById("remoteConfirmMessage");
     this.btnConfirmOk = document.getElementById("btnRemoteConfirmOk");
     this.btnConfirmCancel = document.getElementById("btnRemoteConfirmCancel");
+
+    this.reportBrokenModal = document.getElementById("reportBrokenModal");
+    this.reportBrokenVideoName = document.getElementById("reportBrokenVideoName");
+    this.reportBrokenReason = document.getElementById("reportBrokenReason");
+    this.reportBrokenNote = document.getElementById("reportBrokenNote");
+    this.btnCloseReportBrokenModal = document.getElementById("btnCloseReportBrokenModal");
+    this.btnCancelReportBroken = document.getElementById("btnCancelReportBroken");
+    this.btnConfirmReportBroken = document.getElementById("btnConfirmReportBroken");
 
     this.pullLockModal = document.getElementById("remotePullLockModal");
     this.pullLockBar = document.getElementById("remotePullLockBar");
@@ -66,13 +79,20 @@ class RemoteSyncController {
       this.updateQuotaBadge();
       this.setPullButtonsEnabled(Boolean(this.selectedAnnotatorId));
       if (this.selectedAnnotatorId) {
+        if (this.serverMode && typeof localStorage !== "undefined") {
+          try { localStorage.setItem("kttc_web_annotator_id", this.selectedAnnotatorId); } catch (_) {}
+        }
         await this.switchAnnotatorFolder(this.selectedAnnotatorId, found?.displayName || "");
       } else {
-        await fetch("/api/remote/config", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ selected_annotator_id: "" }),
-        }).catch(() => {});
+        if (this.serverMode && typeof localStorage !== "undefined") {
+          try { localStorage.removeItem("kttc_web_annotator_id"); } catch (_) {}
+        } else {
+          await fetch("/api/remote/config", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ selected_annotator_id: "" }),
+          }).catch(() => {});
+        }
         if (this.app?.isDirty && this.app?.currentVideo) {
           this.app.saveLocalDraft();
         }
@@ -87,11 +107,15 @@ class RemoteSyncController {
 
     this.chkCleanup?.addEventListener("change", async (e) => {
       this.cleanupAfterUpload = e.target.checked;
-      await fetch("/api/remote/config", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cleanup_after_upload: this.cleanupAfterUpload }),
-      }).catch(() => {});
+      if (this.serverMode && typeof localStorage !== "undefined") {
+        try { localStorage.setItem("kttc_web_cleanup_after_upload", this.cleanupAfterUpload ? "true" : "false"); } catch (_) {}
+      } else {
+        await fetch("/api/remote/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cleanup_after_upload: this.cleanupAfterUpload }),
+        }).catch(() => {});
+      }
     });
 
     this.btnPull?.addEventListener("click", () => this.pullBatch());
@@ -107,6 +131,10 @@ class RemoteSyncController {
       this.closeConfirmModal();
       if (cb) cb();
     });
+
+    this.btnCloseReportBrokenModal?.addEventListener("click", () => this.closeReportBrokenModal());
+    this.btnCancelReportBroken?.addEventListener("click", () => this.closeReportBrokenModal());
+    this.btnConfirmReportBroken?.addEventListener("click", () => this.submitReportBroken());
   }
 
   setPullButtonsEnabled(enabled) {
@@ -153,8 +181,19 @@ class RemoteSyncController {
       const res = await fetch("/api/remote/config");
       if (res.ok) {
         const cfg = await res.json();
-        this.selectedAnnotatorId = cfg.selected_annotator_id || "";
-        this.cleanupAfterUpload = Boolean(cfg.cleanup_after_upload);
+        if (typeof cfg.server_mode === "boolean") {
+          this.serverMode = cfg.server_mode;
+        }
+        if (this.serverMode) {
+          this.btnSettings?.classList.add("hidden");
+          const savedAnn = typeof localStorage !== "undefined" ? (localStorage.getItem("kttc_web_annotator_id") || "") : "";
+          const savedCleanup = typeof localStorage !== "undefined" && localStorage.getItem("kttc_web_cleanup_after_upload") === "true";
+          this.selectedAnnotatorId = savedAnn;
+          this.cleanupAfterUpload = savedCleanup;
+        } else {
+          this.selectedAnnotatorId = cfg.selected_annotator_id || "";
+          this.cleanupAfterUpload = Boolean(cfg.cleanup_after_upload);
+        }
         if (this.chkCleanup) this.chkCleanup.checked = this.cleanupAfterUpload;
         if (cfg.server_url && cfg.has_api_key) {
           await this.loadAnnotators();
@@ -205,13 +244,25 @@ class RemoteSyncController {
 
   resetCurrentPlayerAndSelection() {
     if (!this.app) return;
+    this.app.cancelPlaybackPrepare?.();
+    this.app.hidePlaybackOverlay?.();
+    this.app.videoPlaybackOverlay?.classList.add("hidden");
+    this.app._usingProxy = false;
+    this.app._triedForceProxy = false;
+    this.app._playbackErrorActive = false;
     this.app.currentVideo = null;
+    this.app.videoInfo = { fps: 30.0, duration_sec: 0, total_frames: 0, width: 0, height: 0 };
     this.onVideoSelected(null);
     if (this.app.videoPlayer) {
       this.app.videoPlayer.pause?.();
       this.app.videoPlayer.removeAttribute("src");
       this.app.videoPlayer.load?.();
     }
+    if (this.app.timeDisplay) this.app.timeDisplay.textContent = "00:00.000 / 00:00.000";
+    if (this.app.frameDisplay) this.app.frameDisplay.textContent = "Frame 0 / 0";
+    if (this.app.headerVideoMeta) this.app.headerVideoMeta.textContent = "";
+    this.app.timeline?.setDuration?.(0);
+    this.app.timeline?.setCurrentTime?.(0);
   }
 
   async saveSettings() {
@@ -287,6 +338,7 @@ class RemoteSyncController {
     this.isPullLocked = true;
     this.setPullButtonsEnabled(false);
     if (this.btnSaveAndUpload) this.btnSaveAndUpload.disabled = true;
+    if (this.btnReportBroken) this.btnReportBroken.disabled = true;
     if (this.pullLockBar) this.pullLockBar.style.width = "0%";
     if (this.pullLockPct) this.pullLockPct.textContent = "0%";
     if (this.pullLockStats) this.pullLockStats.textContent = "0 / 0 video • 0.0 / 0.0 MB";
@@ -304,6 +356,7 @@ class RemoteSyncController {
     this.pullLockModal?.classList.add("hidden");
     this.btnClosePullLockModal?.classList.add("hidden");
     if (this.btnSaveAndUpload) this.btnSaveAndUpload.disabled = false;
+    if (this.btnReportBroken) this.btnReportBroken.disabled = false;
     this.setPullButtonsEnabled(Boolean(this.selectedAnnotatorId));
   }
 
@@ -483,10 +536,11 @@ class RemoteSyncController {
         v.remote_meta &&
         v.remote_meta.sync_status !== "uploaded" &&
         v.remote_meta.sync_status !== "rejected_owner" &&
-        v.status !== "not_annotated"
+        v.remote_meta.sync_status !== "reported_broken" &&
+        v.status === "annotated"
     );
     if (ready.length === 0) {
-      this.app.showToast("Không có video nào đã lưu nhãn sẵn sàng upload.", "ℹ️");
+      this.app.showToast("Không có video nào đã xác nhận Xong (Ctrl+S) sẵn sàng upload.", "ℹ️");
       return;
     }
     const annotatorId = this.selectedAnnotatorId || ready[0].remote_meta.annotator_id;
@@ -593,14 +647,150 @@ class RemoteSyncController {
     }
   }
 
+  openReportBrokenModal(video, defaultReason = "BLACK_SCREEN_CODEC") {
+    const meta = video?.remote_meta;
+    if (!meta) {
+      this.app?.showToast?.("Chỉ hỗ trợ báo lỗi cho video đồng bộ từ Web.", "ℹ️");
+      return;
+    }
+    if (meta.sync_status === "rejected_owner" || meta.sync_status === "reported_broken") {
+      this.app?.showToast?.("Video này đã được thu hồi hoặc báo lỗi trước đó.", "ℹ️");
+      return;
+    }
+    this.pendingReportBrokenVideo = video;
+    if (this.reportBrokenVideoName) this.reportBrokenVideoName.textContent = video.name || video.rel_path || "";
+    if (this.reportBrokenReason) this.reportBrokenReason.value = defaultReason || "BLACK_SCREEN_CODEC";
+    if (this.reportBrokenNote) this.reportBrokenNote.value = "";
+    if (this.btnConfirmReportBroken) this.btnConfirmReportBroken.disabled = Boolean(this.isReportingBroken);
+    this.reportBrokenModal?.classList.remove("hidden");
+  }
+
+  closeReportBrokenModal() {
+    this.reportBrokenModal?.classList.add("hidden");
+    this.pendingReportBrokenVideo = null;
+  }
+
+  async submitReportBroken() {
+    if (this.isReportingBroken) return;
+    const video = this.pendingReportBrokenVideo;
+    const meta = video?.remote_meta;
+    if (!video || !meta) {
+      this.closeReportBrokenModal();
+      return;
+    }
+
+    const reason = (this.reportBrokenReason?.value || "BLACK_SCREEN_CODEC").trim();
+    const note = (this.reportBrokenNote?.value || "").trim().slice(0, 1000);
+    const annotatorId = meta.annotator_id || this.selectedAnnotatorId;
+
+    this.isReportingBroken = true;
+    if (this.btnConfirmReportBroken) this.btnConfirmReportBroken.disabled = true;
+
+    try {
+      const res = await fetch("/api/remote/report_broken", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clip_id: meta.clip_id,
+          annotator_id: annotatorId,
+          video_path: video.rel_path,
+          reason,
+          note,
+          cleanup_local: this.cleanupAfterUpload,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (res.status === 409) {
+        this.closeReportBrokenModal();
+        const code = data.error_code;
+        if (code === "CLIP_ALREADY_LABELED") {
+          this.app?.showToast?.(
+            data.error || "Video này đã được gán nhãn trên Web, không thể báo lỗi.",
+            "⚠️",
+            5000
+          );
+        } else if (code === "CLIP_ALREADY_BROKEN") {
+          this.app?.showToast?.(
+            data.error || "Video này đã được đánh dấu báo lỗi trước đó.",
+            "ℹ️",
+            5000
+          );
+        } else if (
+          code === "CLIP_OWNED_BY_OTHER" ||
+          code === "CLIP_UNASSIGNED" ||
+          data.rejected_owner
+        ) {
+          this.app?.showToast?.(
+            data.error || "Video không còn thuộc người gán này.",
+            "❌",
+            5000
+          );
+        } else {
+          this.app?.showToast?.(data.error || "Không thể báo lỗi video (409).", "⚠️", 5000);
+        }
+        await this.loadAnnotators();
+        await this.app?.loadPlaylist?.(this.app.currentFolder);
+        return;
+      }
+
+      if (!res.ok) {
+        this.app?.showToast?.(data.error || "Báo lỗi video thất bại", "❌", 5000);
+        return;
+      }
+
+      this.closeReportBrokenModal();
+      const cleaned = Boolean(data.cleaned_local);
+      let toastMsg = "⚠️ Đã báo lỗi video và trừ khỏi số video cần gán.";
+      if (cleaned) {
+        toastMsg = "⚠️ Đã báo lỗi video, trừ khỏi danh sách cần gán & đã dọn file máy.";
+      } else if (this.cleanupAfterUpload) {
+        toastMsg = "⚠️ Đã báo lỗi video và trừ khỏi số video cần gán (chưa xóa được file máy — có thể bấm Dọn sau).";
+      }
+      this.app?.showToast?.(toastMsg, "✅", 4500);
+      if (this.app?.currentVideo?.rel_path === video.rel_path) {
+        this.resetCurrentPlayerAndSelection();
+      }
+      await this.loadAnnotators();
+      await this.app?.loadPlaylist?.(this.app.currentFolder);
+    } catch (err) {
+      this.app?.showToast?.(err.message || "Báo lỗi video thất bại", "❌", 5000);
+    } finally {
+      this.isReportingBroken = false;
+      if (this.btnConfirmReportBroken) this.btnConfirmReportBroken.disabled = false;
+    }
+  }
+
   onVideoSelected(video) {
-    if (!this.btnSaveAndUpload) return;
-    if (video?.remote_meta && video.remote_meta.sync_status !== "rejected_owner") {
-      this.btnSaveAndUpload.classList.remove("hidden");
-      this.btnSaveAndUpload.classList.add("flex");
-    } else {
-      this.btnSaveAndUpload.classList.add("hidden");
-      this.btnSaveAndUpload.classList.remove("flex");
+    const syncStatus = video?.remote_meta?.sync_status;
+    const canInteract = Boolean(
+      video?.remote_meta &&
+      syncStatus !== "rejected_owner" &&
+      syncStatus !== "reported_broken"
+    );
+
+    if (this.btnSaveAndUpload) {
+      if (canInteract) {
+        this.btnSaveAndUpload.classList.remove("hidden");
+        this.btnSaveAndUpload.classList.add("flex");
+      } else {
+        this.btnSaveAndUpload.classList.add("hidden");
+        this.btnSaveAndUpload.classList.remove("flex");
+      }
+    }
+
+    if (this.btnReportBroken) {
+      if (canInteract) {
+        this.btnReportBroken.classList.remove("hidden");
+        this.btnReportBroken.classList.add("inline-flex");
+      } else {
+        this.btnReportBroken.classList.add("hidden");
+        this.btnReportBroken.classList.remove("inline-flex");
+      }
+    }
+
+    if (this.btnOverlayReportBroken) {
+      this.btnOverlayReportBroken.classList.toggle("hidden", !canInteract);
     }
   }
 }

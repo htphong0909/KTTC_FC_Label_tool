@@ -4,7 +4,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 import cv2
 
 try:
@@ -141,17 +141,41 @@ def auto_fill_b0(events: List[Dict], duration_sec: float, min_gap_sec: float = 0
     return result
 
 
+def compute_annotation_status(annotation_data: Optional[Dict]) -> Tuple[str, int, bool]:
+    """Compute (status, active_count, confirmed) from an annotation JSON payload."""
+    if not isinstance(annotation_data, dict):
+        return "not_annotated", 0, False
+    events = annotation_data.get("events")
+    if not isinstance(events, list):
+        return "not_annotated", 0, False
+
+    active_count = sum(1 for e in events if isinstance(e, dict) and e.get("label") != "B0")
+    if active_count == 0:
+        return "not_annotated", 0, False
+
+    raw_confirmed = annotation_data.get("confirmed")
+    if isinstance(raw_confirmed, bool):
+        return ("annotated" if raw_confirmed else "in_progress"), active_count, raw_confirmed
+
+    # Backward compatibility for legacy JSON files without a boolean "confirmed" field
+    legacy_done = active_count >= 8
+    return ("annotated" if legacy_done else "in_progress"), active_count, legacy_done
+
+
 def generate_annotation_json(
     video_name: str,
     fps: float,
     duration_sec: float,
-    events: List[Dict]
+    events: List[Dict],
+    confirmed: bool = False,
 ) -> Dict:
     filled_events = auto_fill_b0(events, duration_sec)
+    has_active = any(e.get("label") != "B0" for e in filled_events)
     return {
         "video_name": video_name,
         "fps": round(fps, 3),
         "duration_sec": round(duration_sec, 3),
+        "confirmed": bool(confirmed) and has_active,
         "events": filled_events,
     }
 

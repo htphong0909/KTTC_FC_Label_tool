@@ -280,8 +280,48 @@
           <p class="text-sm text-slate-400 mt-1.5">
             <kbd class="kbd-badge">Space</kbd> Phát/Dừng ·
             <kbd class="kbd-badge">S</kbd> <kbd class="kbd-badge">K</kbd> <kbd class="kbd-badge">E</kbd> Đặt mốc ·
+            <kbd class="kbd-badge">Ctrl+S</kbd> Xác nhận xong ·
             <kbd class="kbd-badge">F1</kbd> Phím tắt
           </p>
+        </div>
+
+        <!-- Playback Proxy / Decode Error Overlay -->
+        <div id="videoPlaybackOverlay" class="hidden absolute inset-0 z-10 flex flex-col items-center justify-center bg-[#0c0f14]/92 backdrop-blur-xs text-slate-100 px-6 text-center">
+          <div id="videoPlaybackSpinner" class="w-10 h-10 rounded-full border-2 border-[#374357] border-t-sky-400 animate-spin mb-3" aria-hidden="true"></div>
+          <svg id="videoPlaybackErrorIcon" class="hidden w-11 h-11 text-rose-400 mb-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>
+            <path d="M12 9v4"/>
+            <path d="M12 17h.01"/>
+          </svg>
+          <p id="videoPlaybackTitle" class="text-base font-semibold text-slate-100">Đang chuẩn bị video...</p>
+          <p id="videoPlaybackDetail" class="text-sm text-slate-300 mt-1.5 max-w-md leading-relaxed"></p>
+
+          <div id="videoPlaybackProgressWrap" class="hidden w-full max-w-sm mt-4 space-y-1.5">
+            <div class="flex items-center justify-between text-xs text-slate-300">
+              <span>Tiến độ chuyển mã</span>
+              <span id="videoPlaybackProgressPct" class="font-mono font-semibold text-sky-400 tabular-nums">0%</span>
+            </div>
+            <div class="w-full bg-[#1b212e] h-2 rounded-full overflow-hidden border border-[#262f40]">
+              <div id="videoPlaybackProgressBar" class="progress-striped bg-sky-500 h-full w-0 transition-all duration-200"></div>
+            </div>
+          </div>
+
+          <div id="videoPlaybackActions" class="hidden mt-4 flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              id="btnRetryProxy"
+              type="button"
+              class="px-4 py-2 text-sm font-semibold bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition-colors"
+            >
+              Chuyển mã tương thích (H.264)
+            </button>
+            <button
+              id="btnOverlayReportBroken"
+              type="button"
+              class="hidden px-4 py-2 text-sm font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/40 rounded-lg transition-colors"
+            >
+              Báo lỗi video
+            </button>
+          </div>
         </div>
       </div>
 
@@ -488,12 +528,21 @@
         </div>
       </div>
 
+      <!-- Confirm Ctrl+S Reminder Note -->
+      <div id="confirmCtrlSNote" class="mx-4 mb-2 px-3 py-2 rounded-lg bg-[#131720] border border-[#262f40] text-slate-300 text-xs flex items-center gap-2 shrink-0">
+        <span id="confirmCtrlSNoteDot" class="w-2 h-2 rounded-full bg-sky-400 shrink-0"></span>
+        <span id="confirmCtrlSNoteText" class="leading-snug">
+          Mỗi bước gán xong sẽ tự động lưu (trạng thái <strong>Đang gán</strong>). Chỉ cần gán ≥ 1 bước, nhấn <kbd class="kbd-badge">Ctrl+S</kbd> thủ công cho từng video để xác nhận <strong>Xong</strong>.
+        </span>
+      </div>
+
       <!-- Bottom Action Bar -->
       <div class="px-4 py-3 border-t border-[#262f40] bg-[#131720] flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div class="flex items-center gap-2">
           <button
             id="btnSaveAnnotation"
             type="button"
+            title="Lưu JSON và xác nhận video này đã gán xong (chỉ cần ≥ 1 bước)"
             class="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white font-semibold text-sm rounded-lg transition-colors inline-flex items-center gap-2"
           >
             <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -501,7 +550,7 @@
               <polyline points="17 21 17 13 7 13 7 21"/>
               <polyline points="7 3 7 8 15 8"/>
             </svg>
-            <span>Lưu JSON</span>
+            <span>Xác nhận xong</span>
             <kbd class="kbd-badge text-blue-100 bg-blue-800/80 border-blue-400/50">Ctrl+S</kbd>
           </button>
 
@@ -516,6 +565,20 @@
               <path d="m16 16-4-4-4 4"/>
             </svg>
             <span>Lưu &amp; Upload</span>
+          </button>
+
+          <button
+            id="btnReportBroken"
+            type="button"
+            title="Báo lỗi video đồng bộ từ Web"
+            class="hidden px-3.5 py-2 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/40 font-semibold text-sm rounded-lg transition-colors items-center gap-1.5"
+          >
+            <svg class="w-4 h-4 text-rose-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>
+              <path d="M12 9v4"/>
+              <path d="M12 17h.01"/>
+            </svg>
+            <span>Báo lỗi</span>
           </button>
 
           <button
@@ -805,7 +868,7 @@
           <div class="text-xs font-bold text-violet-400">Lưu &amp; giao diện</div>
           <div class="space-y-2">
             <div class="flex items-center justify-between gap-2">
-              <span class="text-slate-200">Lưu JSON hiện tại</span>
+              <span class="text-slate-200">Lưu &amp; Xác nhận Xong (thủ công từng video)</span>
               <span class="inline-flex items-center gap-1"><kbd class="kbd-badge">Ctrl</kbd>+<kbd class="kbd-badge">S</kbd></span>
             </div>
             <div class="flex items-center justify-between gap-2">
@@ -820,6 +883,9 @@
               <span class="text-slate-200">Mở / Đóng phím tắt</span>
               <span class="inline-flex items-center gap-1"><kbd class="kbd-badge">F1</kbd> <kbd class="kbd-badge">?</kbd></span>
             </div>
+            <p class="text-xs text-amber-300/90 pt-1 border-t border-[#262f40] leading-relaxed">
+              Lưu ý: Gán xong từng bước sẽ tự động lưu ở trạng thái <strong>Đang gán</strong>. Chỉ cần ≥ 1 bước, bấm <kbd class="kbd-badge">Ctrl</kbd>+<kbd class="kbd-badge">S</kbd> thủ công để xác nhận <strong>Xong</strong>.
+            </p>
           </div>
         </div>
       </div>
@@ -877,6 +943,53 @@
     </div>
   </div>
 
+  <!-- Report Broken Video Modal -->
+  <div id="reportBrokenModal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="w-full max-w-md rounded-2xl border border-rose-500/40 bg-[#131720] p-6 space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between border-b border-[#262f40] pb-3">
+        <h3 class="text-base font-bold text-rose-300">Báo lỗi video</h3>
+        <button id="btnCloseReportBrokenModal" type="button" class="text-slate-400 hover:text-white text-xl font-bold px-2">&times;</button>
+      </div>
+
+      <div class="space-y-3 text-sm">
+        <div class="px-3 py-2 rounded-lg bg-[#0c0f14] border border-[#262f40]">
+          <div class="text-xs text-slate-400 mb-0.5">Video</div>
+          <div id="reportBrokenVideoName" class="font-mono text-xs text-slate-100 break-all"></div>
+        </div>
+
+        <div>
+          <label for="reportBrokenReason" class="block font-semibold text-slate-200 mb-1">Lý do báo lỗi</label>
+          <select id="reportBrokenReason" class="w-full px-3 py-2 bg-[#0c0f14] border border-[#262f40] rounded-lg text-slate-100 text-sm focus:outline-none focus:border-rose-500">
+            <option value="BLACK_SCREEN_CODEC">Video đen / không phát được</option>
+            <option value="CORRUPTED_FILE">Video hỏng / giật / cụt / mất hình</option>
+            <option value="WRONG_CONTENT">Không đúng nội dung / không phải thao tác FC</option>
+            <option value="OTHER">Lý do khác</option>
+          </select>
+        </div>
+
+        <div>
+          <label for="reportBrokenNote" class="block font-semibold text-slate-200 mb-1">Ghi chú thêm (không bắt buộc)</label>
+          <textarea
+            id="reportBrokenNote"
+            maxlength="1000"
+            rows="3"
+            placeholder="Mô tả chi tiết lỗi gặp phải..."
+            class="w-full px-3 py-2 bg-[#0c0f14] border border-[#262f40] rounded-lg text-slate-100 text-sm placeholder-slate-500 focus:outline-none focus:border-rose-500 resize-none"
+          ></textarea>
+        </div>
+
+        <p class="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-100/90 text-xs leading-relaxed">
+          Video bị báo lỗi sẽ được trừ khỏi số video cần gán ngay lập tức và không tính vào số video đã gán; admin có thể khôi phục trên Web nếu cần.
+        </p>
+      </div>
+
+      <div class="flex justify-end gap-2 pt-3 border-t border-[#262f40]">
+        <button id="btnCancelReportBroken" type="button" class="px-4 py-2 text-sm bg-[#1b212e] hover:bg-[#242c3d] text-slate-200 rounded-lg">Hủy</button>
+        <button id="btnConfirmReportBroken" type="button" class="px-4 py-2 text-sm font-semibold bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white rounded-lg">Xác nhận báo lỗi</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Remote Pull Blocking Lock Overlay Modal -->
   <div id="remotePullLockModal" class="hidden fixed inset-0 z-[100] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="w-full max-w-md rounded-2xl border border-sky-500/40 bg-[#131720] p-6 space-y-4 shadow-2xl">
@@ -916,6 +1029,7 @@
   <!-- ====================================================================
        SCRIPTS
        ==================================================================== -->
+  <script>window.LABELER_SERVER_MODE = {{ 'true' if server_mode else 'false' }};</script>
   <script src="/static/js/guide_data.js"></script>
   <script src="/static/js/timeline.js"></script>
   <script src="/static/js/app.js"></script>

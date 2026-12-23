@@ -27,10 +27,9 @@ Công cụ hỗ trợ duyệt video từng frame chính xác, cắt video và ch
 
 ## 🛠️ Cài Đặt
 
-### Cách 1: Cài đặt tự động bằng 1 cú nhấp chuột (Khuyên dùng cho Windows)
-- Nhấp đúp vào file [`CAI_DAT_LABELER.bat`](CAI_DAT_LABELER.bat).
-- Trình cài đặt sẽ tự động kiểm tra Python 3.10–3.12 (hỗ trợ cài qua `winget` nếu máy chưa có), tạo môi trường ảo `.venv`, cài đặt `requirements.txt`, cấu hình kết nối Web (tùy chọn) và tạo shortcut **KTTC_FC Video Labeler** ngoài Desktop.
-- Có thể copy riêng file `CAI_DAT_LABELER.bat` gửi cho người khác để tự tải mã nguồn và cài đặt trên máy mới.
+### Cách 1: Cài đặt bằng bộ Setup `.exe` trên Windows (Khuyên dùng — không cần cài Python)
+- Chạy file `dist/KTTC_FC_Labeler_Setup.exe` để cài đặt ứng dụng hoàn chỉnh (đã đóng gói sẵn Python, thư viện và FFmpeg), tự động tạo shortcut **KTTC_FC Video Labeler** ngoài Desktop & Start Menu.
+- Để build lại bộ cài đặt `.exe` từ mã nguồn mới nhất, chạy [`DONG_GOI_TOOL.bat`](DONG_GOI_TOOL.bat) hoặc `python build_tool.py`.
 
 ### Cách 2: Cài đặt thủ công
 Yêu cầu môi trường Python 3.8+ (khuyên dùng Python 3.10 – 3.12).
@@ -72,7 +71,9 @@ python legacy/catvideo.py
 ## 📁 Cấu Trúc Thư Mục Tinh Gọn
 
 ```text
-├── CAI_DAT_LABELER.bat             # [Cài đặt] Tự động tạo .venv, cài thư viện & tạo shortcut Desktop
+├── build_tool.py                   # [Đóng gói] Build bản standalone (PyInstaller) & file Setup .exe (Inno Setup)
+├── DONG_GOI_TOOL.bat               # [Đóng gói] Chạy build_tool.py để tạo dist/KTTC_FC_Labeler_Setup.exe
+├── installer/KTTC_FC_Labeler.iss   # Script Inno Setup tạo bộ cài đặt Windows (.exe)
 ├── CHAY_LABELER_DESKTOP.bat        # [Chính] Chạy Web Video Labeler trên cổng 5055
 ├── CHAY_TOOL_CHUP_ANH_CU.bat       # [Phụ] Chạy tool chụp ảnh 3 mốc S-Key-E cũ
 ├── CHAY_TOOL_CAT_VIDEO_CU.bat      # [Phụ] Chạy tool cắt video Tkinter cũ
