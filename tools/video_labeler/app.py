@@ -1255,8 +1255,8 @@ def create_app(test_config=None) -> Flask:
 
                 _mutate_manifest(_merge_pulled)
 
-                # Pre-transcode lightweight 720p H.264 proxies in the background on server mode
-                if server_mode and proxy_quality != "original":
+                # Pre-transcode lightweight 720p H.264 proxies in the background when enabled
+                if server_mode and proxy_quality == "720p":
                     for entry in downloaded_entries.values():
                         try:
                             local_p = _resolve_entry_video(entry)

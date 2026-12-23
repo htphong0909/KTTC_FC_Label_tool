@@ -1,12 +1,12 @@
 @echo off
 setlocal
 chcp 65001 >nul
-title KTTC_FC Video Labeler (Web - ftchcm3)
+title KTTC_FC Video Labeler (Web - baotpt)
 
-if not defined LABELER_URL set "LABELER_URL=http://100.78.225.30:5055"
+if not defined LABELER_URL set "LABELER_URL=http://100.75.196.39:5055"
 
 echo =======================================================
-echo   KTTC_FC VIDEO LABELER - WEB SERVER (ftchcm3)
+echo   KTTC_FC VIDEO LABELER - WEB SERVER (baotpt)
 echo   Dia chi: %LABELER_URL%
 echo =======================================================
 echo.

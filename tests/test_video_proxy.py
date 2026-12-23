@@ -123,6 +123,14 @@ class VideoProxyUnitTests(unittest.TestCase):
             self.assertEqual(p2["color_transfer"], "arib-std-b67")
             self.assertEqual(p2["duration_sec"], 12.5)
 
+            with patch("tools.video_labeler.video_proxy.subprocess.run", return_value=_FakeCompleted(hevc_hdr_stderr)):
+                p2_direct = probe_video_codec(vid_tail, quality="direct")
+            self.assertFalse(p2_direct["needs_proxy"])
+            self.assertTrue(p2_direct["is_hdr"])
+            self.assertEqual(p2_direct["reasons"], [])
+            self.assertEqual(p2_direct["codec_name"], "hevc")
+            self.assertEqual(p2_direct["quality"], "direct")
+
             with patch("tools.video_labeler.video_proxy.subprocess.run", return_value=_FakeCompleted(sdr_10bit_stderr)):
                 p_sdr10 = probe_video_codec(vid_tail)
             self.assertTrue(p_sdr10["needs_proxy"])
@@ -151,6 +159,7 @@ class VideoProxyUnitTests(unittest.TestCase):
         self.assertEqual(p1.suffix, ".mp4")
         self.assertEqual(len(p1.stem), 16)
         self.assertEqual(p1, get_proxy_path(src, cache_dir))
+        self.assertEqual(p1, get_proxy_path(src, cache_dir, quality="direct"))
 
         p1.write_bytes(b"PROXY_DATA")
         remove_proxy_for_video(src, cache_dir)
@@ -452,6 +461,51 @@ class PlaybackEndpointsTests(unittest.TestCase):
         dir_vid.write_bytes(b"DIR_SRC")
         get_proxy_path(dir_vid, self.cache_dir).mkdir(parents=True, exist_ok=True)
         self.assertEqual(self.client.get(f"/api/stream_proxy?path={dir_vid}").status_code, 404)
+
+    def test_prepare_playback_direct_quality_skips_hevc_transcode(self):
+        direct_app = create_app({
+            "TESTING": True,
+            "PROXY_QUALITY": "direct",
+            "SERVER_MODE": True,
+            "ANNOTATION_DIR": str(self.root / "KET_QUA_DIRECT"),
+            "CUT_CLIPS_DIR": str(self.root / "cuts_direct"),
+            "PROXY_CACHE_DIR": str(self.root / "proxies_direct"),
+            "DEFAULT_VIDEO_DIR": str(self.video_dir),
+            "REMOTE_CONFIG_PATH": str(self.root / "remote_config_direct.json"),
+            "REMOTE_MANIFEST_PATH": str(self.root / "remote_manifest_direct.json"),
+        })
+        client = direct_app.test_client()
+        hevc_vid = self.video_dir / "direct_hevc.mp4"
+        hevc_vid.write_bytes(_mp4_box(b"ftyp", b"isom") + _mp4_box(b"mdat", b"data") + _mp4_box(b"moov", b"meta"))
+
+        class _FakeCompleted:
+            returncode = 1
+            stdout = ""
+            stderr = (
+                "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'hdr.mp4':\n"
+                "  Duration: 00:00:12.50, start: 0.000000, bitrate: 12000 kb/s\n"
+                "  Stream #0:0[0x1](und): Video: hevc (Main 10) (hvc1 / 0x31637668), "
+                "yuv420p10le(tv, bt2020nc/bt2020/arib-std-b67), 1920x1080, 12000 kb/s, 30 fps\n"
+            )
+
+        with patch("tools.video_labeler.app.config.BASE_DIR", self.root), patch(
+            "tools.video_labeler.video_proxy.get_ffmpeg_path", return_value="ffmpeg"
+        ), patch(
+            "tools.video_labeler.video_proxy.subprocess.run", return_value=_FakeCompleted()
+        ), patch("tools.video_labeler.app.transcode_playback_proxy") as mock_transcode:
+            resp = client.post("/api/prepare_playback", json={"video_path": str(hevc_vid)})
+            self.assertEqual(resp.status_code, 200)
+            payload = resp.get_json()
+            self.assertEqual(payload["status"], "direct")
+            self.assertIn("/api/stream_video?path=", payload["stream_url"])
+            self.assertFalse(payload["probe"]["needs_proxy"])
+            self.assertEqual(payload["probe"]["quality"], "direct")
+            mock_transcode.assert_not_called()
+
+        health = client.get("/api/health").get_json()
+        self.assertTrue(health["ok"])
+        self.assertTrue(health["server_mode"])
+        self.assertEqual(health["proxy_quality"], "direct")
 
 
 if __name__ == "__main__":

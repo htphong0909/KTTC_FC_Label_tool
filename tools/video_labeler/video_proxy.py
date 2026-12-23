@@ -250,16 +250,17 @@ def probe_video_codec(video_path: Path, quality: str = "original") -> Dict:
     color_transfer = fields["color_transfer"]
 
     reasons: List[str] = []
-    if codec_name and codec_name != "h264":
-        reasons.append(f"codec:{codec_name}")
-    if pix_fmt and pix_fmt not in ("yuv420p", "yuvj420p"):
-        reasons.append(f"pix_fmt:{pix_fmt}")
-    if profile and any(tok in profile for tok in ("10", "4:2:2", "4:4:4")):
-        reasons.append(f"profile:{profile}")
-    if color_transfer in _HDR_TRANSFERS:
-        reasons.append(f"color_transfer:{color_transfer}")
-    if quality == "720p":
-        reasons.append("quality:720p")
+    if quality != "direct":
+        if codec_name and codec_name != "h264":
+            reasons.append(f"codec:{codec_name}")
+        if pix_fmt and pix_fmt not in ("yuv420p", "yuvj420p"):
+            reasons.append(f"pix_fmt:{pix_fmt}")
+        if profile and any(tok in profile for tok in ("10", "4:2:2", "4:4:4")):
+            reasons.append(f"profile:{profile}")
+        if color_transfer in _HDR_TRANSFERS:
+            reasons.append(f"color_transfer:{color_transfer}")
+        if quality == "720p":
+            reasons.append("quality:720p")
 
     needs_proxy = bool(reasons)
     is_hdr = color_transfer in _HDR_TRANSFERS
@@ -286,7 +287,7 @@ def get_proxy_path(video_path: Path, cache_dir: Path, quality: str = "original")
     """Compute deterministic cache filename keyed by (resolved path, size, mtime_ns[, quality])."""
     path = Path(video_path)
     st = path.stat()
-    if quality and quality != "original":
+    if quality and quality not in ("original", "direct"):
         raw = f"{path.resolve()}|{st.st_size}|{st.st_mtime_ns}|{quality}".encode("utf-8")
     else:
         raw = f"{path.resolve()}|{st.st_size}|{st.st_mtime_ns}".encode("utf-8")

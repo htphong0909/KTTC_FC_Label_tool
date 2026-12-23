@@ -1,0 +1,28 @@
+services:
+  labeler-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: kttc-labeler-web
+    restart: unless-stopped
+    ports:
+      - "5055:5055"
+    mem_limit: 3500m
+    environment:
+      LABELER_SERVER_MODE: "1"
+      LABELER_PROXY_QUALITY: "direct"
+      LABELER_PROXY_CACHE_GB: "10"
+      LABELER_MAX_TRANSCODES: "2"
+      IMAGEIO_FFMPEG_EXE: "/usr/bin/ffmpeg"
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./data/VIDEO:/app/VIDEO
+      - ./data/KET_QUA:/app/KET_QUA
+      - ./data/outputs:/app/outputs
+      - ./data/remote_config.json:/app/remote_config.json:ro
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:5055/api/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
